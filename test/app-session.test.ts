@@ -48,12 +48,12 @@ afterEach(async () => {
   await tdb.close();
 });
 
-/** A customer's own Descope session token: the project's issuer, an email, no act. */
+/** A customer's own Descope session token: the project's issuer, drn DS, an email, no act. */
 function sessionToken(
   claims: Record<string, unknown> = {},
   opts: { key?: JoseKey; issuer?: string; exp?: string | number } = {},
 ) {
-  return new SignJWT({ email: 'alice@example.com', ...claims })
+  return new SignJWT({ email: 'alice@example.com', drn: 'DS', ...claims })
     .setProtectedHeader({ alg: 'RS256', kid: 'k1' })
     .setIssuer(opts.issuer ?? ISSUER)
     .setSubject('U1')
@@ -81,11 +81,27 @@ describe("resolving a customer's own session token", () => {
     expect(await resolveCustomerToken(await sessionToken({}, { issuer: 'P1' }))).not.toBeNull();
   });
 
-  it('rejects agent tokens', async () => {
+  it('accepts the OIDC issuer Descope gives sign-in tokens, under /v1/apps/', async () => {
     const { resolveCustomerToken } = await import('@/lib/appSession/descope');
-    expect(await resolveCustomerToken(await sessionToken({ act: { sub: 'agent-1' }, scope: 'orders:write' }))).toBeNull();
-    process.env.DESCOPE_SESSION_ISSUERS = `${ISSUER},${BASE}/v1/apps/P1`;
-    expect(await resolveCustomerToken(await sessionToken({}, { issuer: `${BASE}/v1/apps/P1` }))).toBeNull();
+    expect(await resolveCustomerToken(await sessionToken({}, { issuer: `${BASE}/v1/apps/P1` }))).not.toBeNull();
+  });
+
+  it('rejects agent tokens, whatever their issuer', async () => {
+    const { resolveCustomerToken } = await import('@/lib/appSession/descope');
+    const agent = { act: { sub: 'agent-1' }, scope: 'orders:write' };
+    expect(await resolveCustomerToken(await sessionToken(agent))).toBeNull();
+    expect(await resolveCustomerToken(await sessionToken(agent, { issuer: `${BASE}/v1/apps/P1` }))).toBeNull();
+  });
+
+  it("rejects a token issued to an OAuth client, which names it in azp", async () => {
+    const { resolveCustomerToken } = await import('@/lib/appSession/descope');
+    expect(await resolveCustomerToken(await sessionToken({ azp: 'client-1' }, { issuer: `${BASE}/v1/apps/P1` }))).toBeNull();
+  });
+
+  it('rejects a refresh token, or a token with no drn', async () => {
+    const { resolveCustomerToken } = await import('@/lib/appSession/descope');
+    expect(await resolveCustomerToken(await sessionToken({ drn: 'DSR' }))).toBeNull();
+    expect(await resolveCustomerToken(await sessionToken({ drn: undefined }))).toBeNull();
   });
 
   it('rejects a bad signature, wrong issuer, expiry, or no email', async () => {

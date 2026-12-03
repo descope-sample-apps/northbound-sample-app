@@ -222,6 +222,8 @@ describe('sub-project A contains no agent concepts', () => {
     const routes = sourceFiles('app').filter((f) => /route\.tsx?$/.test(f)).filter(inAppApi).sort();
     expect(routes).toEqual([
       join('app', 'api', 'app', 'v1', 'assistants', 'route.ts'),
+      join('app', 'api', 'app', 'v1', 'cart', 'items', 'route.ts'),
+      join('app', 'api', 'app', 'v1', 'cart', 'route.ts'),
       join('app', 'api', 'app', 'v1', 'categories', 'route.ts'),
       join('app', 'api', 'app', 'v1', 'me', 'route.ts'),
       join('app', 'api', 'app', 'v1', 'orders', '[orderNumber]', 'route.ts'),
