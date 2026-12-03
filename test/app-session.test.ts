@@ -86,6 +86,23 @@ describe("resolving a customer's own session token", () => {
     expect(await resolveCustomerToken(await sessionToken({}, { issuer: `${BASE}/v1/apps/P1` }))).not.toBeNull();
   });
 
+  it("accepts a real sign-in token, which Descope stamps with an actor and the agent API's audience", async () => {
+    // The claims of a real sign-in token from the Northbound project: Descope sets act (and
+    // dact) to an inbound app, and aud to the project and the agent API, with no scope.
+    const { resolveCustomerToken } = await import('@/lib/appSession/descope');
+    const signIn = {
+      act: { sub: 'P1:TPA1' }, dact: { sub: 'P1:TPA1' }, aud: ['P1', 'https://shop.test/api/agent/v1'],
+      amr: ['email'], rexp: '2026-12-30T00:00:00Z',
+    };
+    expect(await resolveCustomerToken(await sessionToken(signIn, { issuer: `${BASE}/v1/apps/P1` }))).not.toBeNull();
+  });
+
+  it('rejects any token with scopes, which only OAuth access tokens carry', async () => {
+    const { resolveCustomerToken } = await import('@/lib/appSession/descope');
+    expect(await resolveCustomerToken(await sessionToken({ scope: 'openid' }))).toBeNull();
+    expect(await resolveCustomerToken(await sessionToken({ scope: 'openid orders:read' }, { issuer: `${BASE}/v1/apps/P1` }))).toBeNull();
+  });
+
   it('rejects agent tokens, whatever their issuer', async () => {
     const { resolveCustomerToken } = await import('@/lib/appSession/descope');
     const agent = { act: { sub: 'agent-1' }, scope: 'orders:write' };

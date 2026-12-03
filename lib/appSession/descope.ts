@@ -14,9 +14,11 @@ import { createDemoCustomer } from '@/lib/agentSession/demoSignup';
  *
  * The issuer can't tell the two apart: with Descope's OIDC-compliant JWT template, sign-in
  * tokens and inbound app tokens are both issued by <base>/v1/apps/<project ID>, and signed
- * with the same keys. The claims can. A sign-in session token has drn "DS" (a refresh token
- * has "DSR"); a token issued to an OAuth client names that client in azp; and an agent's
- * token names the agent in act. Only the first, with neither of the others, is accepted.
+ * with the same keys. Nor can `act` or `aud`: in the Northbound project, Descope sets act to
+ * an inbound app and aud to the agent API on plain sign-ins too. What does tell them apart:
+ * a sign-in session token has drn "DS" (a refresh token has "DSR") and no scope, while an
+ * OAuth access token, which is what an agent holds, always carries its scopes (the agent API
+ * needs orders:read or orders:write), and may name its client in azp.
  */
 export type CustomerSession = { customer: Customer; email: string };
 
@@ -66,7 +68,11 @@ function reject(reason: string, noAccount = false, got?: Record<string, unknown>
 function peek(token: string): Record<string, unknown> | undefined {
   try {
     const claims = decodeJwt(token);
-    return { iss: claims.iss ?? null, drn: claims.drn ?? null, azp: claims.azp ?? null, act: claims.act !== undefined };
+    return {
+      iss: claims.iss ?? null, drn: claims.drn ?? null, azp: claims.azp ?? null,
+      act: claims.act ?? null, aud: claims.aud ?? null, scope: claims.scope ?? null,
+      claims: Object.keys(claims).sort(),
+    };
   } catch {
     return undefined;
   }
@@ -89,7 +95,7 @@ export async function inspectCustomerToken(token: string): Promise<CustomerToken
     return reject(`not verified: ${typeof code === 'string' ? code : 'invalid token'}`, false, peek(token));
   }
 
-  if (payload.act !== undefined) return reject('token names an actor, so it is an agent token');
+  if (payload.scope !== undefined) return reject('token carries scopes, so it is an OAuth access token, not a sign-in', false, peek(token));
   if (payload.azp !== undefined) return reject('token was issued to an OAuth client, not signed in to directly');
   if (payload.drn !== 'DS') return reject('not a session token', false, peek(token));
   if (typeof payload.email !== 'string' || !payload.email) {
