@@ -122,7 +122,8 @@ The Northbound iPhone app shows customers their cart, their orders and the assis
 
 | Operation | Returns |
 | --- | --- |
-| `GET /me` | The customer's name and email |
+| `GET /me`, `PATCH /me` | The customer's profile (name, email, whether it's verified, customer since); `{name}` changes the name, as the account page does |
+| `GET /addresses`, `GET /payment-methods` | Saved addresses, and saved cards as the account pages show them (brand, last four, expiry, holder) |
 | `GET /orders`, `GET /orders/{orderNumber}` | Order history and detail, with `placed_by_agent` |
 | `GET /assistants` | The same list as `/account/assistants` |
 | `GET /cart`, `POST /cart/items` | The customer's cart, the same one as `/cart`; `{slug, quantity}` sets a line, and `0` removes it |
