@@ -221,6 +221,7 @@ describe('sub-project A contains no agent concepts', () => {
   it('exposes exactly the customer app endpoints it means to', () => {
     const routes = sourceFiles('app').filter((f) => /route\.tsx?$/.test(f)).filter(inAppApi).sort();
     expect(routes).toEqual([
+      join('app', 'api', 'app', 'v1', 'addresses', 'route.ts'),
       join('app', 'api', 'app', 'v1', 'assistants', 'route.ts'),
       join('app', 'api', 'app', 'v1', 'cart', 'items', 'route.ts'),
       join('app', 'api', 'app', 'v1', 'cart', 'route.ts'),
@@ -228,6 +229,7 @@ describe('sub-project A contains no agent concepts', () => {
       join('app', 'api', 'app', 'v1', 'me', 'route.ts'),
       join('app', 'api', 'app', 'v1', 'orders', '[orderNumber]', 'route.ts'),
       join('app', 'api', 'app', 'v1', 'orders', 'route.ts'),
+      join('app', 'api', 'app', 'v1', 'payment-methods', 'route.ts'),
     ].sort());
   });
 
