@@ -118,16 +118,17 @@ Set these in `.env.local`, and run Agent Edge in front of the store (see its [RE
 
 ### The app API
 
-The Northbound iPhone app shows customers their orders and the assistants shopping for them, and approves agents' requests by push. It reads **`/api/app/v1`**, which is for the customer in person, not for agents:
+The Northbound iPhone app shows customers their cart, their orders and the assistants shopping for them, and approves agents' requests by push. It reads **`/api/app/v1`**, which is for the customer in person, not for agents:
 
 | Operation | Returns |
 | --- | --- |
 | `GET /me` | The customer's name and email |
 | `GET /orders`, `GET /orders/{orderNumber}` | Order history and detail, with `placed_by_agent` |
 | `GET /assistants` | The same list as `/account/assistants` |
-| `GET /categories` | Catalog categories |
+| `GET /cart`, `POST /cart/items` | The customer's cart, the same one as `/cart`; `{slug, quantity}` sets a line, and `0` removes it |
+| `GET /categories` | Catalog categories (public, no sign-in) |
 
-It takes the customer's own Descope session token as `Authorization: Bearer`, verified against the project's keys ([`lib/appSession/descope.ts`](lib/appSession/descope.ts)). A token that names an actor (`act`) or comes from an inbound app is an agent's, and is refused with a 401 however valid it is. A refusal carries no `WWW-Authenticate` challenge, and the API isn't in `poppy.json`, the OpenAPI document or the protected resource metadata, so an agent has no way to find it. Set `DESCOPE_PROJECT_ID`, and add the user's `email` to the project's session JWT template.
+It takes the customer's own Descope session token as `Authorization: Bearer`, verified against the project's keys ([`lib/appSession/descope.ts`](lib/appSession/descope.ts)). Only a sign-in session token is accepted: `drn` must be `DS`, and a token that names an actor (`act`, an agent's) or an OAuth client (`azp`) is refused with a 401 however valid it is. The issuer can't make this distinction, because with the OIDC-compliant JWT template sign-in tokens and inbound app tokens share one. A refusal carries no `WWW-Authenticate` challenge, and the API isn't in `poppy.json`, the OpenAPI document or the protected resource metadata, so an agent has no way to find it. Set `DESCOPE_PROJECT_ID`, and add the user's `email` to the project's session JWT template.
 
 ### Changing which resource tokens are for
 
