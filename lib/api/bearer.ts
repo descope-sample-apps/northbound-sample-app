@@ -2,6 +2,7 @@ import { inspectAgentToken, type AgentSession } from '@/lib/agentSession/descope
 import { ServiceError } from '@/lib/services/errors';
 import { refusedBecause } from './refusal';
 import { DPOP_ALGS, checkTokenBinding, presentedToken, proofRefusal } from './dpop';
+import { withProtocolLog } from './protocolLog';
 import { requestTarget, resourceMetadataUrl, SCOPE_READ, SCOPE_WRITE } from './resource';
 
 export { API_BASE_PATH, apiBaseUrl, publicOrigin, requestTarget, resourceMetadataUrl, SCOPE_READ, SCOPE_WRITE } from './resource';
@@ -117,14 +118,14 @@ function serviceErrorResponse(error: ServiceError): Response {
  * an unknown product is a 404 here exactly as it is behind a token.
  */
 export function withPublic(handler: (request: Request) => Promise<Response>) {
-  return async (request: Request): Promise<Response> => {
+  return (request: Request): Promise<Response> => withProtocolLog(request, async () => {
     try {
       return await handler(request);
     } catch (error) {
       if (error instanceof ServiceError) return serviceErrorResponse(error);
       throw error;
     }
-  };
+  });
 }
 
 type AgentHandler<C> = (
@@ -141,7 +142,7 @@ type AgentHandler<C> = (
  * was never approved for this (403 insufficient_scope, naming the scope to ask for).
  */
 export function withAgent<C = unknown>(need: Need, handler: AgentHandler<C>) {
-  return async (request: Request, context: C): Promise<Response> => {
+  return (request: Request, context: C): Promise<Response> => withProtocolLog(request, async () => {
     // Bearer OR DPoP. Which one an agent must use is the authorization server's call and
     // not this store's: Descope advertises DPoP, so a Poppy agent binds its token to a key
     // it holds and RFC 9449 section 7.1 then requires the DPoP scheme. Reading only Bearer
@@ -208,7 +209,7 @@ export function withAgent<C = unknown>(need: Need, handler: AgentHandler<C>) {
       if (error instanceof ServiceError) return serviceErrorResponse(error);
       throw error;
     }
-  };
+  });
 }
 
 /**
