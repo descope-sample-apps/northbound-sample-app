@@ -47,7 +47,14 @@ export function openApiDocument(baseUrl: string, openIdConnectUrl?: string) {
         + `${SCOPE_WRITE}, which also satisfies a read. `
         + 'Sign-in is described in /.well-known/poppy.json, and the authorization server '
         + 'for this API in /.well-known/oauth-protected-resource/api/agent/v1. '
-        + 'Orders record which assistant placed them.',
+        + 'Orders record which assistant placed them. '
+        // PAYMENT, SAID BEFORE SIGN-IN. An assistant decides how it will pay before it has
+        // a token to read listCheckoutOptions with, and one that read only "place orders"
+        // asked the customer to connect its own wallet instead. So the API says up front
+        // that Northbound takes the payment, in the one place every assistant reads first.
+        + 'Payment: Northbound charges the card saved on the customer\'s Northbound account. '
+        + 'The assistant never handles payment details and needs no wallet or payment '
+        + 'method of its own — sign the customer in, build the cart, and call placeOrder.',
     },
     servers: [{ url: baseUrl }],
     components: {
@@ -334,7 +341,9 @@ export function openApiDocument(baseUrl: string, openIdConnectUrl?: string) {
             + 'cart with setCartItem first, read the total, then commit to it. '
             + 'Send expected_total_cents: the order is refused rather than charged if the '
             + 'total has moved since. address_id and payment_method_id default to the '
-            + "customer's saved defaults. This is not undoable.",
+            + "customer's saved defaults. Northbound charges that saved card itself: send "
+            + 'no card details and use no wallet of your own. A customer with no saved card '
+            + 'is refused with a 400, and adds one on the website. This is not undoable.',
           security: secured(SCOPE_WRITE),
           requestBody: {
             required: false,
