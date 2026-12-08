@@ -50,9 +50,9 @@ function challenge(
   error: string | undefined,
   description: string,
   scope?: string,
-  scheme: 'Bearer' | 'DPoP' = 'Bearer',
+  schemes: Array<'Bearer' | 'DPoP'> = ['Bearer'],
 ): Response {
-  const params = [
+  const one = (scheme: 'Bearer' | 'DPoP') => [
     error ? `error=${quote(error)}` : undefined,
     error ? `error_description=${quote(description)}` : undefined,
     scope ? `scope=${quote(scope)}` : undefined,
@@ -61,14 +61,17 @@ function challenge(
     // rather than from a second attempt that fails the same way.
     scheme === 'DPoP' ? `algs=${quote(DPOP_ALGS.join(' '))}` : undefined,
     `resource_metadata=${quote(resourceMetadataUrl(request))}`,
-  ].filter(Boolean);
+  ].filter(Boolean).join(', ');
 
   return Response.json(
     { error: error ?? 'unauthorized', error_description: description },
     {
       status,
       headers: {
-        'www-authenticate': `${scheme} ${params.join(', ')}`,
+        // Several challenges share one header, as RFC 9110 §11.6.1 allows and RFC 9449 §7.1
+        // shows. Each is complete on its own, so a client that reads only the one it
+        // speaks still finds the scope and the metadata.
+        'www-authenticate': schemes.map((s) => `${s} ${one(s)}`).join(', '),
         'cache-control': 'no-store',
       },
     },
@@ -148,12 +151,19 @@ export function withAgent<C = unknown>(need: Need, handler: AgentHandler<C>) {
     // here is what made a correctly signed-in agent look like one that sent no token at
     // all — and told it so, which is not a refusal anyone can act on.
     const presented = presentedToken(request);
+    const scope = need === 'write' ? SCOPE_WRITE : SCOPE_READ;
     if (!presented) {
+      // Poppy 1.0 §7. Naming the scope is what makes this a sign-in prompt rather than a
+      // dead end: the agent handles it as insufficient_scope and signs the customer in for
+      // exactly this. Both schemes are offered because this API accepts both, and Bearer
+      // goes first for clients that read only the first challenge.
       return challenge(
         request,
         401,
         undefined,
-        'This endpoint needs an access token the customer approved for their assistant.',
+        `This endpoint needs an access token the customer approved for their assistant, with ${scope}.`,
+        scope,
+        ['Bearer', 'DPoP'],
       );
     }
 
@@ -167,7 +177,7 @@ export function withAgent<C = unknown>(need: Need, handler: AgentHandler<C>) {
         'invalid_token',
         refusedBecause(reason),
         undefined,
-        scheme(presented.scheme),
+        [scheme(presented.scheme)],
       );
     }
 
@@ -186,19 +196,18 @@ export function withAgent<C = unknown>(need: Need, handler: AgentHandler<C>) {
         'invalid_dpop_proof',
         proofRefusal(bound.reason),
         undefined,
-        'DPoP',
+        ['DPoP'],
       );
     }
 
     if (!allows(session.scopes, need)) {
-      const scope = need === 'write' ? SCOPE_WRITE : SCOPE_READ;
       return challenge(
         request,
         403,
         'insufficient_scope',
         `The customer has not approved ${scope} for this assistant.`,
         scope,
-        scheme(presented.scheme),
+        [scheme(presented.scheme)],
       );
     }
 

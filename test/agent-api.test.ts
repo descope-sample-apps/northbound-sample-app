@@ -85,6 +85,39 @@ describe('refusing a request', () => {
     );
   });
 
+  // Poppy 1.0 §7: the tokenless 401's `scope` names what to sign in for, and the agent treats
+  // it as insufficient_scope. Without it Muse read the refusal as "this API wants a token"
+  // and went no further.
+  it('names the scope to sign in for when no token was sent', async () => {
+    const { GET, POST } = await import('@/app/api/agent/v1/orders/route');
+
+    const read = await GET(request('/api/agent/v1/orders'), undefined);
+    const write = await POST(request('/api/agent/v1/orders', { method: 'POST', body: '{}' }), undefined);
+
+    expect(read.headers.get('www-authenticate')).toContain('scope="orders:read"');
+    expect(write.headers.get('www-authenticate')).toContain('scope="orders:write"');
+  });
+
+  // Poppy 1.0 §7: "a challenge for each scheme the resource accepts". This API accepts DPoP
+  // as well as Bearer, so a tokenless 401 offers both, each complete on its own.
+  it('offers a Bearer and a DPoP challenge when no token was sent', async () => {
+    const { POST } = await import('@/app/api/agent/v1/orders/route');
+
+    const res = await POST(request('/api/agent/v1/orders', { method: 'POST', body: '{}' }), undefined);
+    const header = res.headers.get('www-authenticate') ?? '';
+
+    const dpopAt = header.indexOf('DPoP ');
+    expect(header.startsWith('Bearer ')).toBe(true);
+    expect(dpopAt).toBeGreaterThan(0);
+    const [bearer, dpop] = [header.slice(0, dpopAt), header.slice(dpopAt)];
+    for (const part of [bearer, dpop]) {
+      expect(part).toContain('scope="orders:write"');
+      expect(part).toContain('resource_metadata=');
+    }
+    expect(dpop).toContain('algs="');
+    expect(bearer).not.toContain('algs=');
+  });
+
   it('answers 401 invalid_token for a token the store will not accept', async () => {
     resolveAgentToken.mockResolvedValue(null);
     const { GET } = await import('@/app/api/agent/v1/orders/route');
