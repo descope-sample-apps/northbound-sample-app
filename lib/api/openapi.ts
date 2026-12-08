@@ -185,7 +185,8 @@ export function openApiDocument(baseUrl: string, openIdConnectUrl?: string) {
         Unauthorized: {
           description: 'No token, or a token Northbound will not accept. The '
             + 'WWW-Authenticate header carries resource_metadata, which is where to find '
-            + 'the authorization server.',
+            + 'the authorization server. With no token at all it also names, in scope, '
+            + 'what to sign the customer in for, and offers a Bearer and a DPoP challenge.',
           content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } },
         },
         Forbidden: {
