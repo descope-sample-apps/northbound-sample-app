@@ -36,6 +36,21 @@ const LEGACY_ROUTE = join('app', 'legacy-auth', 'verify', 'route.ts');
  * below — it trips the vocabulary scan on `scopes`, a key name the Poppy schema requires.
  */
 const POPPY_ROUTE = join('app', '.well-known', 'poppy.json', 'route.ts');
+/**
+ * THE GRAFT'S FOURTH PIECE: Poppy task coverage (spec section 9). What an assistant reads
+ * before it starts a task here — the buying skill, and the tasks Northbound doesn't offer
+ * agents. Published content, like the discovery document: it reads no token, cookie or
+ * customer, but it does have to talk about scopes, so it lives in named places too.
+ */
+const TASK_COVERAGE_DIRS = [
+  join('app', 'poppy', 'tasks'),
+  join('app', 'poppy', 'skills'),
+  join('lib', 'poppy'),
+];
+
+function inTaskCoverage(file: string): boolean {
+  return TASK_COVERAGE_DIRS.some((dir) => file.startsWith(dir));
+}
 
 /**
  * THE GRAFT. Agent access arrives through Agent Edge's Cloudflare Worker and front
@@ -193,6 +208,7 @@ describe('sub-project A contains no agent concepts', () => {
       if (inAgentApi(file)) continue;
       if (inAppApi(file)) continue;
       if (inBrowserSession(file)) continue;
+      if (inTaskCoverage(file)) continue;
 
       const code = stripComments(readFileSync(file, 'utf8'));
       const matches = code.match(
@@ -211,7 +227,8 @@ describe('sub-project A contains no agent concepts', () => {
   it('adds no routes to the storefront, and nothing under /api outside the agent API', () => {
     const routes = sourceFiles('app').filter((f) => /route\.tsx?$/.test(f)).sort();
     const storefront = routes.filter((f) =>
-      !inAgentApi(f) && !inAppApi(f) && !inBrowserSession(f) && f !== AGENT_METADATA_ROUTE);
+      !inAgentApi(f) && !inAppApi(f) && !inBrowserSession(f) && !inTaskCoverage(f)
+      && f !== AGENT_METADATA_ROUTE);
 
     expect(storefront).toEqual([POPPY_ROUTE, LEGACY_ROUTE].sort());
     expect(sourceFiles(join('app', 'api')).filter((f) => !inAgentApi(f) && !inAppApi(f))).toEqual([]);
