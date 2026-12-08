@@ -3,7 +3,7 @@ import { ButtonLink } from '@/components/brand/Button';
 import { Price } from '@/components/brand/Price';
 import { requireCustomer } from '@/lib/auth/session-cookie';
 import { listOrders } from '@/lib/services/orders';
-import { identifyAgent } from '@/lib/agentSession/agentProducts';
+import { agentLabel, describeAgent, identifyAgent } from '@/lib/agentSession/agentProducts';
 
 const STATUS_STYLE: Record<string, string> = {
   placed: 'bg-spruce/10 text-spruce',
@@ -31,9 +31,14 @@ export default async function OrdersPage({
   const orders = await listOrders(customer.id, { placedByAgent });
 
   // An id this store has no name for is never echoed back into the page: an arbitrary
-  // query string would then be reflected to the customer as a label.
+  // query string would then be reflected to the customer as a label. Nor is it fetched:
+  // only once an order proves the id came from a verified token is its client metadata
+  // read. With no orders, only the store's own configuration can name it.
+  const product = placedByAgent
+    ? orders.length > 0 ? await describeAgent(placedByAgent) : identifyAgent(placedByAgent)
+    : null;
   const assistantName = placedByAgent
-    ? identifyAgent(placedByAgent)?.name ?? 'your AI assistant'
+    ? product ? agentLabel(product) : 'your AI assistant'
     : undefined;
 
   if (orders.length === 0) {

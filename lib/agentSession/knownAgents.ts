@@ -1,7 +1,7 @@
 import { eq, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { knownAgents, orders } from '@/db/schema';
-import { identifyAgent, type AgentProduct } from './agentProducts';
+import { describeAgent, type AgentProduct } from './agentProducts';
 
 /**
  * The customer's record of which AI assistants have acted for them.
@@ -96,14 +96,14 @@ export async function listAssistants(customerId: number): Promise<Assistant[]> {
     .where(eq(knownAgents.customerId, customerId))
     .orderBy(sql`${knownAgents.lastSeenAt} desc`);
 
-  return rows.map((row) => ({
+  return Promise.all(rows.map(async (row) => ({
     id: row.agentId,
-    product: identifyAgent(row.agentId),
+    product: await describeAgent(row.agentId),
     firstSeenAt: row.firstSeenAt,
     lastSeenAt: row.lastSeenAt,
     allowed: describe(row.scope),
     ordersPlaced: Number(row.ordersPlaced),
-  }));
+  })));
 }
 
 /** Test seam: the same wording the discovery document publishes. */
