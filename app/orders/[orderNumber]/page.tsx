@@ -4,7 +4,7 @@ import { Price } from '@/components/brand/Price';
 import { requireCustomer } from '@/lib/auth/session-cookie';
 import { getOrder } from '@/lib/services/orders';
 import { NotFoundError } from '@/lib/services/errors';
-import { assistantAnchor, identifyAgent } from '@/lib/agentSession/agentProducts';
+import { agentLabel, assistantAnchor, describeAgent } from '@/lib/agentSession/agentProducts';
 
 const dateFormat = new Intl.DateTimeFormat('en-US', {
   year: 'numeric', month: 'long', day: 'numeric',
@@ -28,6 +28,10 @@ export default async function OrderDetailPage({
     throw error;
   }
 
+  // placed_by_agent came from a verified token, so it is safe to look up.
+  const product = order.placedByAgent ? await describeAgent(order.placedByAgent) : null;
+  const agentName = product ? agentLabel(product) : undefined;
+
   return (
     <main className="mx-auto max-w-3xl px-6 py-12">
       <div className="flex flex-wrap items-baseline justify-between gap-3">
@@ -46,7 +50,7 @@ export default async function OrderDetailPage({
                 href={`/account/assistants#${assistantAnchor(order.placedByAgent)}`}
                 className="underline underline-offset-2 hover:text-spruce"
               >
-                {identifyAgent(order.placedByAgent)?.name ?? 'your AI assistant'}
+                {agentName ?? 'your AI assistant'}
               </a>
             </>
           )}

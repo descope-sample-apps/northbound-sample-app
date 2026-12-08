@@ -17,7 +17,7 @@ export const knownAgents = sqliteTable('known_agents', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   customerId: integer('customer_id').notNull().references(() => customers.id),
 
-  // The token's act.sub — which assistant is acting, as distinct from the
+  // The token's azp — which assistant is acting, as distinct from the
   // customer it acts for. Matches orders.placed_by_agent, so order history and
   // this list name the same assistant the same way.
   agentId: text('agent_id').notNull(),

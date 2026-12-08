@@ -1,8 +1,8 @@
 /**
  * Which product an assistant is, from the client ID in its token.
  *
- * The token's `act.sub` is the OAuth client ID of the app acting for the customer —
- * Descope's token exchange documents it as exactly that — so it already identifies
+ * The token's `azp` is the OAuth client ID of the app acting for the customer, so it
+ * already identifies
  * the product, just not in words anyone would recognize. `agt_2xK9pQmR` tells a
  * customer nothing; "Muse" tells them whether to be surprised.
  *
@@ -12,9 +12,12 @@
  * this store knows; everything else is shown as a third-party agent with its raw ID,
  * which is honest rather than silent.
  *
- * A store that would rather not maintain a list can read the registered client's
- * metadata from Descope instead — dynamic registration records `client_name` and
- * `client_uri` — at the cost of a Management API call and a cache.
+ * AN AGENT THAT SIGNS IN WITH POPPY NEEDS NO ENTRY. Its client ID is the URL of its
+ * client metadata document (Poppy 1.0 §4.1, CIMD), which Descope fetched and checked
+ * before issuing the token. describeAgent reads `client_name` from that same document,
+ * so Muse is called Muse without anyone adding it here. AGENT_CLIENTS still wins where
+ * it has an entry: it is the store's own word, and covers IDs that are not URLs, such
+ * as a front door's manually registered client.
  */
 
 export type AgentProduct = {
@@ -22,6 +25,13 @@ export type AgentProduct = {
   name: string;
   /** Who operates it, such as "muse.ai". The part worth trusting. */
   domain: string;
+  /**
+   * True when the name is the agent's own claim, read from its client metadata
+   * document, rather than this store's configuration. The domain is still proven —
+   * it is the host the document was served from — but any agent can call itself
+   * "Muse", so a self-described name is shown with its domain beside it.
+   */
+  selfDescribed?: boolean;
 };
 
 let cache: { raw: string | undefined; map: Record<string, AgentProduct> } | undefined;
@@ -69,6 +79,91 @@ export function identifyAgent(clientId: string): AgentProduct | null {
   return knownClients()[clientId] ?? null;
 }
 
+/** How long a client metadata document's name is reused, and how long a failure is. */
+const METADATA_TTL_MS = 60 * 60 * 1000;
+const FAILURE_TTL_MS = 5 * 60 * 1000;
+const METADATA_TIMEOUT_MS = 3000;
+const METADATA_MAX_BYTES = 64 * 1024;
+const NAME_MAX_LENGTH = 80;
+
+const metadataCache = new Map<string, { product: AgentProduct | null; expires: number }>();
+
+/**
+ * A client ID that is a client metadata document URL: https, with a path, and no
+ * fragment or credentials (the CIMD draft's rules for a client_id URL).
+ */
+function metadataUrl(clientId: string): URL | null {
+  let url: URL;
+  try {
+    url = new URL(clientId);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:' || url.pathname === '/' || url.hash || url.username || url.password) {
+    return null;
+  }
+  return url;
+}
+
+async function fromClientMetadata(url: URL, clientId: string): Promise<AgentProduct | null> {
+  try {
+    const response = await fetch(url, {
+      headers: { accept: 'application/json' },
+      redirect: 'error',
+      signal: AbortSignal.timeout(METADATA_TIMEOUT_MS),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const body = await response.text();
+    if (body.length > METADATA_MAX_BYTES) throw new Error('document too large');
+    const document = JSON.parse(body) as Record<string, unknown>;
+    // A document that names some other client is not this client's document.
+    if (document.client_id !== clientId) throw new Error('client_id does not match the URL');
+    const name = typeof document.client_name === 'string'
+      ? document.client_name.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, NAME_MAX_LENGTH)
+      : '';
+    if (!name) throw new Error('no client_name');
+    return { name, domain: url.hostname, selfDescribed: true };
+  } catch (error) {
+    console.warn(JSON.stringify({
+      event: 'agent_metadata_unavailable',
+      clientId,
+      reason: String(error),
+    }));
+    return null;
+  }
+}
+
+/**
+ * The product behind a client ID: AGENT_CLIENTS first, then, for a client ID that is a
+ * client metadata URL, the name that document gives.
+ *
+ * ONLY PASS IDS THAT CAME FROM A VERIFIED TOKEN — orders.placed_by_agent, known_agents.
+ * This fetches the URL it is given, so an ID read from a query string would let anyone
+ * make the store fetch anything and print the result to a customer.
+ */
+export async function describeAgent(clientId: string): Promise<AgentProduct | null> {
+  const configured = identifyAgent(clientId);
+  if (configured) return configured;
+
+  const url = metadataUrl(clientId);
+  if (!url) return null;
+
+  const cached = metadataCache.get(clientId);
+  if (cached && cached.expires > Date.now()) return cached.product;
+
+  const product = await fromClientMetadata(url, clientId);
+  metadataCache.set(clientId, {
+    product,
+    expires: Date.now() + (product ? METADATA_TTL_MS : FAILURE_TTL_MS),
+  });
+  return product;
+}
+
+/** What a customer reads: the name, with the domain beside a name the agent gave itself. */
+export function agentLabel(product: AgentProduct): string {
+  return product.selfDescribed ? `${product.name} (${product.domain})` : product.name;
+}
+
 /**
  * The fragment that points at one assistant on /account/assistants.
  *
@@ -84,4 +179,5 @@ export function assistantAnchor(clientId: string): string {
 /** Test seam. */
 export function resetAgentProductCache(): void {
   cache = undefined;
+  metadataCache.clear();
 }

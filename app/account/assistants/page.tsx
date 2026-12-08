@@ -1,6 +1,7 @@
 import { ButtonLink } from '@/components/brand/Button';
 import { requireCustomer } from '@/lib/auth/session-cookie';
 import { listAssistants } from '@/lib/agentSession/knownAgents';
+import { agentLabel } from '@/lib/agentSession/agentProducts';
 import { assistantAnchor } from '@/lib/agentSession/agentProducts';
 
 const approvedOn = new Intl.DateTimeFormat('en-US', {
@@ -54,7 +55,7 @@ export default async function AssistantsPage() {
                 case: beside a name it is noise, and a customer cannot judge it either way.
               */}
               <p className="display mt-2 text-[15px] break-all">
-                {assistant.product ? assistant.product.name : assistant.id}
+                {assistant.product ? agentLabel(assistant.product) : assistant.id}
               </p>
               <p className="mt-1 text-xs text-muted">
                 Approved {approvedOn.format(assistant.firstSeenAt)}
