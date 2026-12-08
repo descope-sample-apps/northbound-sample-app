@@ -20,7 +20,7 @@ import { recordAgentVisit } from './knownAgents';
 
 export type AgentSession = {
   customer: Customer;
-  /** Which agent is acting for the customer: the token's act.sub. */
+  /** Which agent is acting for the customer: the token's azp, its OAuth client ID. */
   agent: string;
   /**
    * The email the token names. The customer was matched on it, so it is the same
@@ -274,9 +274,15 @@ export async function inspectAgentToken(token: string): Promise<AgentTokenResult
     // authorization server signed rather than one the caller wrote.
     const cnf = payload.cnf as { jkt?: unknown } | undefined;
     const jkt = typeof cnf?.jkt === 'string' ? cnf.jkt : undefined;
-    const agent = (payload.act as { sub?: unknown } | undefined)?.sub;
+    // The agent is the OAuth client the token was issued to: `azp`, which OIDC defines
+    // as exactly that. For a Poppy agent it is the URL of its client metadata document,
+    // which is what agentProducts.ts names it from. A device-flow token from the front
+    // door's own client carried the same value in act.sub and azp (checked December 2026),
+    // but Descope does not document act.sub as the client ID, so it is only a fallback.
+    const actSub = (payload.act as { sub?: unknown } | undefined)?.sub;
+    const agent = typeof payload.azp === 'string' && payload.azp ? payload.azp : actSub;
     if (typeof payload.email !== 'string') return reject('token carries no email claim');
-    if (typeof agent !== 'string') return reject('token carries no act.sub claim');
+    if (typeof agent !== 'string') return reject('token carries neither azp nor act.sub');
 
     // The customer approved read-only access (orders:read) or a purchase (orders:write). A token
     // with neither wasn't issued for shopping here, so it doesn't sign an agent in.
@@ -307,14 +313,8 @@ export async function inspectAgentToken(token: string): Promise<AgentTokenResult
     // anyone with a forged JWT write rows into a customer's list of assistants.
     await recordAgentVisit(customer.id, agent, scopes);
 
-    // `agent` is the token's act.sub; `azp` is the OAuth client the token was issued to.
-    //
-    // BOTH, BECAUSE WHICH ONE NAMES THE AGENT IS NOT SETTLED. agentProducts.ts reads act.sub
-    // as a client ID on the strength of Descope's token exchange documentation, but this
-    // token comes from CIBA or the device flow, where Descope documents neither act nor how
-    // it relates to azp. Logging them side by side is what will answer it, from a real token
-    // rather than from an assumption. Both are identifiers, not credentials, so this line
-    // stays once the question is settled.
+    // `agent` is the token's azp (act.sub only without one). act.sub is logged beside it
+    // because it is what this store recorded before, so old and new rows can be matched.
     //
     // The customer is named by row id rather than by email. The id answers the only question
     // this log is for — which customer an agent acted for — and an email on every accepted
@@ -322,7 +322,7 @@ export async function inspectAgentToken(token: string): Promise<AgentTokenResult
     console.log(JSON.stringify({
       event: 'agent_token_accepted',
       agent,
-      azp: typeof payload.azp === 'string' ? payload.azp : null,
+      act_sub: typeof actSub === 'string' ? actSub : null,
       customer: customer.id,
       scopes,
     }));

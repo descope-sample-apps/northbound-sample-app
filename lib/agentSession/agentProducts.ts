@@ -1,8 +1,8 @@
 /**
  * Which product an assistant is, from the client ID in its token.
  *
- * The token's `act.sub` is the OAuth client ID of the app acting for the customer —
- * Descope's token exchange documents it as exactly that — so it already identifies
+ * The token's `azp` is the OAuth client ID of the app acting for the customer, so it
+ * already identifies
  * the product, just not in words anyone would recognize. `agt_2xK9pQmR` tells a
  * customer nothing; "Muse" tells them whether to be surprised.
  *

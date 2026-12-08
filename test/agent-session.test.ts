@@ -76,7 +76,18 @@ describe('resolving a Descope agent token', () => {
     expect(session?.agent).toBe('agt_abc');
   });
 
-  it('requires both email and act', async () => {
+  it('records the agent from azp, the client the token was issued to, ahead of act.sub', async () => {
+    const { resolveAgentToken } = await import('@/lib/agentSession/descope');
+    const session = await resolveAgentToken(await token({ azp: 'https://muse.ai/oauth/client.json' }));
+    expect(session?.agent).toBe('https://muse.ai/oauth/client.json');
+  });
+
+  it('accepts a token with azp and no act', async () => {
+    const { resolveAgentToken } = await import('@/lib/agentSession/descope');
+    expect((await resolveAgentToken(await token({ act: undefined, azp: 'cli_muse' })))?.agent).toBe('cli_muse');
+  });
+
+  it('requires an email, and an azp or act', async () => {
     const { resolveAgentToken } = await import('@/lib/agentSession/descope');
     expect(await resolveAgentToken(await token({ email: undefined }))).toBeNull();
     expect(await resolveAgentToken(await token({ act: undefined }))).toBeNull();

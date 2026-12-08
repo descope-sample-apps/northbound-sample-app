@@ -66,7 +66,7 @@ export async function recordAgentVisit(
 }
 
 export type Assistant = {
-  /** The token's act.sub — the OAuth client ID. Shown as-is: it is the durable identifier. */
+  /** The token's azp — the OAuth client ID. Shown as-is: it is the durable identifier. */
   id: string;
   /** Which product this client ID belongs to, when the store knows. Null means third-party. */
   product: AgentProduct | null;
