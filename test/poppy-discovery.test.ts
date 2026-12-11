@@ -38,7 +38,7 @@ describe('GET /.well-known/poppy.json', () => {
       auth: {
         scopes: {
           'orders:read': 'See your orders and what you have in your cart',
-          'orders:write': 'Place an order with your saved address and card',
+          'orders:write': 'Place orders with your saved card, and add or change where they ship',
           'poppy:browser-sign-in':
             'Browse the store signed in to your account, doing only what the permissions above allow',
         },

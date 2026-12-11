@@ -57,12 +57,11 @@ describe('task coverage', () => {
     expect(text).toContain('expected_total_cents');
   });
 
-  it('lists changing a saved address or card as excluded, with the website pages', async () => {
-    const [excluded] = (await tasksBody()).excluded_tasks;
-    expect(excluded.task).toMatch(/address or payment card/);
-    expect(excluded.alternative.references.map((r: { url: string }) => r.url)).toEqual([
-      `${ORIGIN}/account/payment-methods`,
-      `${ORIGIN}/account/addresses`,
-    ]);
+  it('excludes cards and removing addresses, with the website pages, but not adding addresses', async () => {
+    const [cards, removal] = (await tasksBody()).excluded_tasks;
+    expect(cards.task).toMatch(/payment card/);
+    expect(cards.alternative.references.map((r: { url: string }) => r.url)).toEqual([`${ORIGIN}/account/payment-methods`]);
+    expect(removal.task).toBe('Remove a saved address');
+    expect(removal.alternative.references.map((r: { url: string }) => r.url)).toEqual([`${ORIGIN}/account/addresses`]);
   });
 });
