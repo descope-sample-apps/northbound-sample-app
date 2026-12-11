@@ -268,6 +268,8 @@ describe('sub-project A contains no agent concepts', () => {
       // assistant makes itself, and the only one that ever sees an access token.
       join('app', 'poppy', 'browser-session', 'authorize', 'route.ts'),
       join('app', 'poppy', 'browser-session', 'route.ts'),
+      join('app', 'api', 'agent', 'v1', 'addresses', '[id]', 'route.ts'),
+      join('app', 'api', 'agent', 'v1', 'addresses', 'route.ts'),
       join('app', 'api', 'agent', 'v1', 'cart', 'items', 'route.ts'),
       join('app', 'api', 'agent', 'v1', 'cart', 'route.ts'),
       join('app', 'api', 'agent', 'v1', 'checkout-options', 'route.ts'),

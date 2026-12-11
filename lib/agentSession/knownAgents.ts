@@ -26,7 +26,7 @@ import { describeAgent, type AgentProduct } from './agentProducts';
  */
 const PLAIN_ENGLISH: Record<string, string> = {
   'orders:read': 'See your orders and what you have in your cart',
-  'orders:write': 'Place an order with your saved address and card',
+  'orders:write': 'Place orders with your saved card, and add or change where they ship',
 };
 
 function describe(scope: string): string[] {

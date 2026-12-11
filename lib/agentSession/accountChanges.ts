@@ -21,6 +21,11 @@ import { getAgentSession } from '@/lib/auth/session-cookie';
  * for it (0.4 §4.7 suggests `addresses`), describe it in auth.scopes with
  * `changes: "reversible"`, and check it here instead of refusing outright.
  *
+ * The Agent API is the exception, deliberately narrow: with orders:write an assistant can
+ * add and change shipping addresses there (/api/agent/v1/addresses), because an address is
+ * where an order the customer approved goes. This guard still covers the website, and
+ * cards stay the customer's alone everywhere.
+ *
  * This is the origin's answer, independent of Agent Edge also blocking the payment
  * pages at the edge. Two layers, because the store is what the data lives in.
  */

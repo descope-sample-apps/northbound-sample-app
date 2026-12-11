@@ -54,10 +54,15 @@ you read the cart and orders, so \`orders:read\` is not needed for buying.
 
 ## 3. Check where it will ship and what it will charge
 
-\`GET /checkout-options\` (listCheckoutOptions) lists the saved addresses and cards. If
-there is no saved card, stop: tell the customer to add one at /account/payment-methods
-on the Northbound website, which only they can do. An assistant cannot add, change or
-remove addresses or cards.
+\`GET /checkout-options\` (listCheckoutOptions) lists the saved addresses and cards.
+
+- **No address, or the customer wants it shipped somewhere else:** ask them for the
+  address and save it with \`POST /addresses\` (addAddress). A customer's first address
+  becomes their default. Change one with \`PATCH /addresses/{id}\` (updateAddress), and
+  send \`is_default: true\` to make it the default.
+- **No saved card:** give the customer \`add_payment_method_url\` from the response and
+  ask them to add a card there themselves, then continue. Never ask for card details:
+  no endpoint accepts them, and you must not collect them.
 
 ## 4. Build the cart
 
@@ -106,14 +111,20 @@ export function tasksResponse(origin: string) {
     // chose not to offer through this protocol, which is what 9.1 lists.
     excluded_tasks: [
       {
-        task: 'Add, change or remove a saved address or payment card',
+        task: 'Add, change or remove a saved payment card',
         alternative: {
           instructions:
-            'Only the customer can do this, signed in themselves on the Northbound website.',
-          references: [
-            { type: 'web', url: `${origin}/account/payment-methods` },
-            { type: 'web', url: `${origin}/account/addresses` },
-          ],
+            'Only the customer can do this, signed in themselves on the Northbound website. '
+            + 'Give them the link and continue once they have added a card.',
+          references: [{ type: 'web', url: `${origin}/account/payment-methods` }],
+        },
+      },
+      {
+        task: 'Remove a saved address',
+        alternative: {
+          instructions: 'Only the customer can remove one, on the Northbound website. '
+            + 'Adding and changing addresses is in the Agent API.',
+          references: [{ type: 'web', url: `${origin}/account/addresses` }],
         },
       },
     ],

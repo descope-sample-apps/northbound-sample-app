@@ -60,6 +60,22 @@ export function openApiDocument(baseUrl: string, openIdConnectUrl?: string) {
     components: {
       securitySchemes,
       schemas: {
+        AddressInput: {
+          type: 'object',
+          description: 'Required when adding: label, recipient, line1, city, region, postal_code.',
+          properties: {
+            label: { type: 'string', maxLength: 40, description: 'Such as "Home".' },
+            recipient: { type: 'string', maxLength: 120 },
+            line1: { type: 'string', maxLength: 200 },
+            line2: { type: 'string', maxLength: 200 },
+            city: { type: 'string', maxLength: 100 },
+            region: { type: 'string', maxLength: 100, description: 'State or region.' },
+            postal_code: { type: 'string', maxLength: 20 },
+            country: { type: 'string', minLength: 2, maxLength: 2, description: 'ISO 3166-1 alpha-2. Default US.' },
+            phone: { type: 'string', maxLength: 40 },
+            is_default: { type: 'boolean' },
+          },
+        },
         Money: {
           type: 'object',
           description: 'Every amount appears twice: integer cents to compute with, and a '
@@ -288,13 +304,64 @@ export function openApiDocument(baseUrl: string, openIdConnectUrl?: string) {
         get: {
           operationId: 'listCheckoutOptions',
           summary: 'Saved addresses and cards an order can be placed against',
-          description: 'Read only. An assistant may never add, change or remove either; '
-            + 'the customer does that themselves.',
+          description: 'Also returns add_payment_method_url: where the customer adds a card '
+            + 'themselves. An assistant never handles card details, so with no saved card it '
+            + 'gives the customer that link. Addresses can be added with addAddress.',
           security: secured(SCOPE_READ),
           responses: {
-            200: { description: 'Addresses and payment methods.' },
+            200: { description: 'Addresses, payment methods and add_payment_method_url.' },
             401: { $ref: '#/components/responses/Unauthorized' },
             403: { $ref: '#/components/responses/Forbidden' },
+          },
+        },
+      },
+      '/addresses': {
+        get: {
+          operationId: 'listAddresses',
+          summary: "The customer's saved shipping addresses, the default first",
+          security: secured(SCOPE_READ),
+          responses: {
+            200: { description: 'Addresses.' },
+            401: { $ref: '#/components/responses/Unauthorized' },
+            403: { $ref: '#/components/responses/Forbidden' },
+          },
+        },
+        post: {
+          operationId: 'addAddress',
+          summary: 'Save a new shipping address',
+          description: 'For an address the customer gave you. Their first address becomes '
+            + 'the default. The customer can edit or remove it on the website.',
+          security: secured(SCOPE_WRITE),
+          requestBody: {
+            required: true,
+            content: { 'application/json': { schema: { $ref: '#/components/schemas/AddressInput' } } },
+          },
+          responses: {
+            201: { description: 'The saved address, with its id.' },
+            400: { description: 'A field is missing or too long; error_description names it.' },
+            401: { $ref: '#/components/responses/Unauthorized' },
+            403: { $ref: '#/components/responses/Forbidden' },
+          },
+        },
+      },
+      '/addresses/{id}': {
+        patch: {
+          operationId: 'updateAddress',
+          summary: 'Change a saved address',
+          description: 'Changes only the fields sent. is_default: true makes it the address '
+            + 'orders ship to by default. There is no delete: the customer removes addresses.',
+          security: secured(SCOPE_WRITE),
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
+          requestBody: {
+            required: true,
+            content: { 'application/json': { schema: { $ref: '#/components/schemas/AddressInput' } } },
+          },
+          responses: {
+            200: { description: 'The changed address.' },
+            400: { description: 'A field is invalid; error_description names it.' },
+            401: { $ref: '#/components/responses/Unauthorized' },
+            403: { $ref: '#/components/responses/Forbidden' },
+            404: { description: 'No such address for this customer.' },
           },
         },
       },
@@ -344,7 +411,9 @@ export function openApiDocument(baseUrl: string, openIdConnectUrl?: string) {
             + 'total has moved since. address_id and payment_method_id default to the '
             + "customer's saved defaults. Northbound charges that saved card itself: send "
             + 'no card details and use no wallet of your own. A customer with no saved card '
-            + 'is refused with a 400, and adds one on the website. This is not undoable.',
+            + 'is refused with a 400 carrying add_payment_method_url, a link for the customer '
+            + 'to add one themselves. With no saved address, add one with addAddress. '
+            + 'This is not undoable.',
           security: secured(SCOPE_WRITE),
           requestBody: {
             required: false,
@@ -370,7 +439,7 @@ export function openApiDocument(baseUrl: string, openIdConnectUrl?: string) {
               description: 'The order, with everything bought.',
               content: { 'application/json': { schema: { $ref: '#/components/schemas/Order' } } },
             },
-            400: { description: 'The cart is empty, or no saved address or card.' },
+            400: { description: 'The cart is empty, or no saved address or card. With no card, the body carries add_payment_method_url.' },
             401: { $ref: '#/components/responses/Unauthorized' },
             403: { $ref: '#/components/responses/Forbidden' },
             409: { description: 'The total changed, or something went out of stock.' },
