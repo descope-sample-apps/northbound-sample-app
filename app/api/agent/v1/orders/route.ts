@@ -71,8 +71,10 @@ export const POST = withAgent('write', async (request, session) => {
   const customerId = session.customer.id;
 
   // Omitted ids mean the customer's defaults. That is not a shortcut this endpoint
-  // invented: orders:write is published as "Place an order with your saved address and
-  // card", so the saved ones are exactly what the customer approved it to use.
+  // invented: orders:write is published as "Place orders with your saved card, and add or
+  // change where they ship" (lib/agentSession/knownAgents.ts), so the saved ones are
+  // exactly what the customer approved it to use. An assistant that means a different
+  // address — one it has just added, say — names it with address_id.
   let addressId = body.address_id;
   if (addressId === undefined) {
     const addresses = await listAddresses(customerId);

@@ -333,6 +333,16 @@ describe('addresses and the card link', () => {
     expect(address.is_default).toBe(false);
   });
 
+  it('makes the first address the default even when the request says otherwise', async () => {
+    // Honouring is_default: false here would leave the customer with no default at all,
+    // and placeOrder without an address_id has nothing to fall back to.
+    await newCustomer();
+    signedIn(DAN, ['orders:write']);
+    const { POST } = await import('@/app/api/agent/v1/addresses/route');
+    const { address } = await (await POST(post({ ...HOME, is_default: false }), undefined)).json();
+    expect(address.is_default).toBe(true);
+  });
+
   it('refuses to add an address with only orders:read', async () => {
     signedIn(ids.bob, ['orders:read']);
     const { POST } = await import('@/app/api/agent/v1/addresses/route');
@@ -345,6 +355,15 @@ describe('addresses and the card link', () => {
     const res = await POST(post({ ...HOME, city: '' }), undefined);
     expect(res.status).toBe(400);
     expect((await res.json()).error_description).toMatch(/City/);
+  });
+
+  it('names the field when one is too long, which Zod alone does not', async () => {
+    // "String must contain at most 40 character(s)" is the same sentence for ten fields.
+    signedIn(ids.bob, ['orders:write']);
+    const { POST } = await import('@/app/api/agent/v1/addresses/route');
+    const res = await POST(post({ ...HOME, postal_code: '9'.repeat(21) }), undefined);
+    expect(res.status).toBe(400);
+    expect((await res.json()).error_description).toMatch(/postal_code/);
   });
 
   it('changes only the fields sent, and can make an address the default', async () => {

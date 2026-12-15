@@ -34,12 +34,27 @@ async function clearDefaults(customerId: number): Promise<void> {
     .where(eq(addresses.customerId, customerId));
 }
 
+/**
+ * A validation message that says which field failed. The `min(1, …)` messages above
+ * already name their field ("Label is required"), but Zod's built-in ones do not: a
+ * too-long label and a too-long city both read "String must contain at most N
+ * character(s)", and a wrong type reads "Expected string, received number". That message
+ * is what the API hands back as `error_description`, so without the field an agent cannot
+ * tell which of ten fields to fix. The path is spelled the way the API spells it
+ * (`postalCode` is `postal_code` on the wire, per lib/api/addressBody.ts).
+ */
+function describeIssue(issue: { path: PropertyKey[]; message: string }): string {
+  const field = issue.path.map(String).join('.').replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
+  if (!field || issue.message.endsWith('is required')) return issue.message;
+  return `${field}: ${issue.message}`;
+}
+
 export async function upsertAddress(
   customerId: number,
   raw: AddressInput,
 ): Promise<Address> {
   const parsed = AddressSchema.safeParse(raw);
-  if (!parsed.success) throw new ValidationError(parsed.error.issues[0].message);
+  if (!parsed.success) throw new ValidationError(describeIssue(parsed.error.issues[0]));
 
   const { id, ...values } = parsed.data;
   const normalized = {

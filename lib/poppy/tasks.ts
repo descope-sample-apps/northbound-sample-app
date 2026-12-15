@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { addPaymentMethodUrl } from '@/lib/api/shapes';
 
 /**
  * Northbound's Poppy task coverage (section 9): what an assistant should know before it
@@ -57,9 +58,11 @@ you read the cart and orders, so \`orders:read\` is not needed for buying.
 \`GET /checkout-options\` (listCheckoutOptions) lists the saved addresses and cards.
 
 - **No address, or the customer wants it shipped somewhere else:** ask them for the
-  address and save it with \`POST /addresses\` (addAddress). A customer's first address
-  becomes their default. Change one with \`PATCH /addresses/{id}\` (updateAddress), and
-  send \`is_default: true\` to make it the default.
+  address and save it with \`POST /addresses\` (addAddress), then pass the \`id\` it
+  returns as \`address_id\` to \`POST /orders\`. Only a customer's *first* address becomes
+  their default, so an order that sends no \`address_id\` after you add a second one ships
+  to the old address. Change an existing one with \`PATCH /addresses/{id}\`
+  (updateAddress), and send \`is_default: true\` to make it the default from then on.
 - **No saved card:** give the customer \`add_payment_method_url\` from the response and
   ask them to add a card there themselves, then continue. Never ask for card details:
   no endpoint accepts them, and you must not collect them.
@@ -80,7 +83,8 @@ Tell the customer the items, the shipping address, the card (brand and last four
 \`total_cents\` from the cart, and get their explicit go-ahead. An order cannot be undone.
 
 Then \`POST /orders\` (placeOrder) with \`{"expected_total_cents": <total_cents>}\`. Add
-\`address_id\` or \`payment_method_id\` only to use something other than the defaults.
+\`address_id\` or \`payment_method_id\` to use something other than the defaults — including
+any address you added in step 3, which is not the default unless it was the first one.
 
 - **409** (\`price_changed\` or \`out_of_stock\`): nothing was charged. Read the cart
   again, tell the customer what changed, and confirm the new total before retrying.
@@ -106,9 +110,10 @@ export function skillDigest(skill: string): string {
  */
 export function tasksResponse(origin: string) {
   return {
-    // Changing the saved address or card is refused to assistants on the website and
-    // absent from the API (lib/agentSession/accountChanges.ts), so it is a task Northbound
-    // chose not to offer through this protocol, which is what 9.1 lists.
+    // Removing an address, and anything to do with a saved card, are refused to assistants
+    // on the website and absent from the API (lib/agentSession/accountChanges.ts), so they
+    // are tasks Northbound chose not to offer through this protocol, which is what 9.1
+    // lists. Adding and changing an address IS offered, through the Agent API.
     excluded_tasks: [
       {
         task: 'Add, change or remove a saved payment card',
@@ -116,7 +121,7 @@ export function tasksResponse(origin: string) {
           instructions:
             'Only the customer can do this, signed in themselves on the Northbound website. '
             + 'Give them the link and continue once they have added a card.',
-          references: [{ type: 'web', url: `${origin}/account/payment-methods` }],
+          references: [{ type: 'web', url: addPaymentMethodUrl(origin) }],
         },
       },
       {

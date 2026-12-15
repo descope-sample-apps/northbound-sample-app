@@ -43,8 +43,8 @@ export function openApiDocument(baseUrl: string, openIdConnectUrl?: string) {
         + 'for their assistant, sent as `Authorization: Bearer <token>` — or, when the '
         + 'authorization server bound the token to a key, as `Authorization: DPoP <token>` '
         + 'with an RFC 9449 proof in the `DPoP` header. '
-        + `Reading needs ${SCOPE_READ}; changing the cart or placing an order needs `
-        + `${SCOPE_WRITE}, which also satisfies a read. `
+        + `Reading needs ${SCOPE_READ}; changing the cart, saving a shipping address or `
+        + `placing an order needs ${SCOPE_WRITE}, which also satisfies a read. `
         + 'Sign-in is described in /.well-known/poppy.json, and the authorization server '
         + 'for this API in /.well-known/oauth-protected-resource/api/agent/v1. '
         + 'Orders record which assistant placed them. '
@@ -60,9 +60,12 @@ export function openApiDocument(baseUrl: string, openIdConnectUrl?: string) {
     components: {
       securitySchemes,
       schemas: {
+        // Shared by addAddress and updateAddress, so the schema itself stays partial: a
+        // PATCH changes only the fields it names. addAddress references NewAddress below,
+        // which adds the `required` list — a description alone is prose a generated client
+        // never sees, so without it every field looks optional at the POST too.
         AddressInput: {
           type: 'object',
-          description: 'Required when adding: label, recipient, line1, city, region, postal_code.',
           properties: {
             label: { type: 'string', maxLength: 40, description: 'Such as "Home".' },
             recipient: { type: 'string', maxLength: 120 },
@@ -74,6 +77,36 @@ export function openApiDocument(baseUrl: string, openIdConnectUrl?: string) {
             country: { type: 'string', minLength: 2, maxLength: 2, description: 'ISO 3166-1 alpha-2. Default US.' },
             phone: { type: 'string', maxLength: 40 },
             is_default: { type: 'boolean' },
+          },
+        },
+        // What addAddress needs. upsertAddress refuses an address without these
+        // (lib/services/addresses.ts); country defaults to US, and line2, phone and
+        // is_default are genuinely optional.
+        NewAddress: {
+          allOf: [{ $ref: '#/components/schemas/AddressInput' }],
+          required: ['label', 'recipient', 'line1', 'city', 'region', 'postal_code'],
+        },
+        // A saved address as every address response returns it (addressShape in
+        // lib/api/shapes.ts). `id` is the one an agent sends back as address_id.
+        Address: {
+          type: 'object',
+          required: ['id', 'label', 'recipient', 'line1', 'city', 'region', 'postal_code', 'country', 'is_default'],
+          properties: {
+            id: { type: 'integer', description: 'Send this as address_id to placeOrder to ship there.' },
+            label: { type: 'string' },
+            recipient: { type: 'string' },
+            line1: { type: 'string' },
+            line2: { type: ['string', 'null'] },
+            city: { type: 'string' },
+            region: { type: 'string' },
+            postal_code: { type: 'string' },
+            country: { type: 'string', description: 'ISO 3166-1 alpha-2.' },
+            is_default: {
+              type: 'boolean',
+              description: 'True for the address an order with no address_id ships to. '
+                + 'A customer\'s first address is always their default; a later one is not '
+                + 'unless it was saved with is_default: true.',
+            },
           },
         },
         Money: {
@@ -321,7 +354,19 @@ export function openApiDocument(baseUrl: string, openIdConnectUrl?: string) {
           summary: "The customer's saved shipping addresses, the default first",
           security: secured(SCOPE_READ),
           responses: {
-            200: { description: 'Addresses.' },
+            200: {
+              description: 'Addresses, the default first.',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      addresses: { type: 'array', items: { $ref: '#/components/schemas/Address' } },
+                    },
+                  },
+                },
+              },
+            },
             401: { $ref: '#/components/responses/Unauthorized' },
             403: { $ref: '#/components/responses/Forbidden' },
           },
@@ -330,14 +375,26 @@ export function openApiDocument(baseUrl: string, openIdConnectUrl?: string) {
           operationId: 'addAddress',
           summary: 'Save a new shipping address',
           description: 'For an address the customer gave you. Their first address becomes '
-            + 'the default. The customer can edit or remove it on the website.',
+            + 'the default, a later one does not — so pass the id this returns as '
+            + 'address_id to placeOrder, or the order ships to the earlier address. '
+            + 'The customer can edit or remove it on the website.',
           security: secured(SCOPE_WRITE),
           requestBody: {
             required: true,
-            content: { 'application/json': { schema: { $ref: '#/components/schemas/AddressInput' } } },
+            content: { 'application/json': { schema: { $ref: '#/components/schemas/NewAddress' } } },
           },
           responses: {
-            201: { description: 'The saved address, with its id.' },
+            201: {
+              description: 'The saved address, with the id to send as address_id.',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: { address: { $ref: '#/components/schemas/Address' } },
+                  },
+                },
+              },
+            },
             400: { description: 'A field is missing or too long; error_description names it.' },
             401: { $ref: '#/components/responses/Unauthorized' },
             403: { $ref: '#/components/responses/Forbidden' },
@@ -357,7 +414,17 @@ export function openApiDocument(baseUrl: string, openIdConnectUrl?: string) {
             content: { 'application/json': { schema: { $ref: '#/components/schemas/AddressInput' } } },
           },
           responses: {
-            200: { description: 'The changed address.' },
+            200: {
+              description: 'The changed address.',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: { address: { $ref: '#/components/schemas/Address' } },
+                  },
+                },
+              },
+            },
             400: { description: 'A field is invalid; error_description names it.' },
             401: { $ref: '#/components/responses/Unauthorized' },
             403: { $ref: '#/components/responses/Forbidden' },

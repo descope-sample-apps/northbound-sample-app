@@ -25,7 +25,9 @@ export const GET = withAgent('read', async (_request, session) => {
  * assistant never handles (see GET /checkout-options for the link the customer uses).
  *
  * A customer's first address becomes their default, since an order with no address_id
- * ships to the default and there would otherwise be none.
+ * ships to the default and there would otherwise be none. That holds even when the
+ * request sends `is_default: false` — honouring it would leave the customer with no
+ * default at all, which is not a state the rest of the API is written for.
  */
 export const POST = withAgent('write', async (request, session) => {
   const body = await readJson(request);
@@ -34,7 +36,7 @@ export const POST = withAgent('write', async (request, session) => {
 
   const customerId = session.customer.id;
   const input = addressFromBody(body);
-  if (input.isDefault === undefined && (await listAddresses(customerId)).length === 0) {
+  if (input.isDefault !== true && (await listAddresses(customerId)).length === 0) {
     input.isDefault = true;
   }
 
