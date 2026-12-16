@@ -4,6 +4,7 @@ import { Price } from '@/components/brand/Price';
 import { requireCustomer } from '@/lib/auth/session-cookie';
 import { getOrder } from '@/lib/services/orders';
 import { NotFoundError } from '@/lib/services/errors';
+import { agentLabel, assistantAnchor, describeAgent } from '@/lib/agentSession/agentProducts';
 
 export default async function ConfirmationPage({
   params,
@@ -23,6 +24,11 @@ export default async function ConfirmationPage({
     throw error;
   }
 
+  // The same attribution the order pages give, on the page an assistant's checkout lands
+  // on. placed_by_agent came from a verified token, so it is safe to look up.
+  const product = order.placedByAgent ? await describeAgent(order.placedByAgent) : null;
+  const agentName = product ? agentLabel(product) : undefined;
+
   return (
     <main className="mx-auto max-w-3xl px-6 py-16">
       <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-ember">
@@ -31,6 +37,18 @@ export default async function ConfirmationPage({
       <h1 className="display mt-3 text-4xl">
         Order #{order.orderNumber} placed.
       </h1>
+      {order.placedByAgent && (
+        <p className="mt-3 text-sm text-ember">
+          {'Placed for you by '}
+          <a
+            href={`/account/assistants#${assistantAnchor(order.placedByAgent)}`}
+            className="underline underline-offset-2 hover:text-spruce"
+          >
+            {agentName ?? 'your AI assistant'}
+          </a>
+          {agentName ? ', your AI assistant.' : '.'}
+        </p>
+      )}
       <p className="mt-3 text-muted">
         A confirmation would be on its way, if this were a real shop.
       </p>

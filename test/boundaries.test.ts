@@ -143,8 +143,9 @@ function inBrowserSession(file: string): boolean {
 /**
  * The only storefront files that import the agent code: the session lookup, checkout's
  * step-up, login's External Authentication, the account write gate, the page that shows
- * a customer which assistants have acted for them, and the two order views that name the
- * assistant which placed an order.
+ * a customer which assistants have acted for them, and the three order views that name the
+ * assistant which placed an order: the order list, an order's page, and the confirmation
+ * checkout lands on.
  *
  * THE LAST FOUR WIDEN THE GRAFT, AND THAT IS THE POINT OF LISTING THEM. An assistant is
  * no longer only something the edge deals with before a request arrives. A customer can
@@ -154,7 +155,7 @@ function inBrowserSession(file: string): boolean {
  * a question about their own order, not about OAuth — so they belong in storefront files,
  * and this list is what keeps that growth visible in a diff rather than ambient.
  *
- * The order views import nothing but the client-ID-to-name mapping. They do not read a
+ * The order views (and the confirmation) import nothing but the client-ID-to-name mapping. They do not read a
  * token, a scope or a session; `orders.placed_by_agent` is already theirs. If one of them
  * ever reaches for lib/agentSession for anything else, that is a different change and
  * deserves a different argument.
@@ -167,6 +168,7 @@ const AGENT_AWARE_FILES = [
   join('app', 'account', 'actions.ts'),
   join('app', 'account', 'assistants', 'page.tsx'),
   join('app', 'checkout', 'actions.ts'),
+  join('app', 'checkout', 'confirmation', '[orderNumber]', 'page.tsx'),
   join('app', 'login', 'actions.ts'),
   join('app', 'login', 'page.tsx'),
   join('app', 'orders', '[orderNumber]', 'page.tsx'),
