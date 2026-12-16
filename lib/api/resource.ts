@@ -118,17 +118,30 @@ export function requestTarget(request: Request): string {
   return `${publicOrigin(request)}${new URL(request.url).pathname}`;
 }
 
-/** The resource identifier this API is known by: the string tokens are minted for. */
+/** Where the API is served: the OpenAPI document's `servers[0].url`. Not a separate resource. */
 export function apiBaseUrl(request: Request): string {
   return `${publicOrigin(request)}${API_BASE_PATH}`;
 }
 
 /**
- * Where this resource's metadata lives, per RFC 9728 section 3.1: the well-known segment
- * goes BETWEEN the origin and the resource's path, so https://northbound.camp/api/agent/v1
- * publishes at https://northbound.camp/.well-known/oauth-protected-resource/api/agent/v1.
- * Appending the well-known path to the resource instead would be a URL nobody looks at.
+ * The resource tokens for this API are minted for: the site itself, https://northbound.camp.
+ *
+ * NOT THE API'S OWN PATH. Poppy 1.0 §4.5 reserves a separate resource for a service that
+ * accepts only its own tokens; this API accepts the Company's, from the one sign-in that
+ * covers every resource. Descope lists exactly this identifier in `protected_resources`
+ * and mints agent tokens for it. When the API named itself
+ * https://northbound.camp/api/agent/v1 instead, Muse — holding a perfectly good token for
+ * the site — concluded "Northbound does not serve that resource" and never called it.
+ */
+export function siteResource(request: Request): string {
+  return publicOrigin(request);
+}
+
+/**
+ * The site's protected resource metadata (RFC 9728; Poppy 1.0 §3.2), which a 401 points
+ * to. In production the Agent Edge worker answers this path; app/.well-known/
+ * oauth-protected-resource/route.ts answers it anywhere the worker is not in front.
  */
 export function resourceMetadataUrl(request: Request): string {
-  return `${publicOrigin(request)}/.well-known/oauth-protected-resource${API_BASE_PATH}`;
+  return `${publicOrigin(request)}/.well-known/oauth-protected-resource`;
 }

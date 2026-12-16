@@ -81,7 +81,7 @@ describe('refusing a request', () => {
     // RFC 9728 section 5.1: the challenge names the metadata, so a client that arrived
     // knowing nothing can find the authorization server from the refusal itself.
     expect(res.headers.get('www-authenticate')).toContain(
-      `resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/api/agent/v1"`,
+      `resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource"`,
     );
   });
 
@@ -613,32 +613,28 @@ describe('the documents an agent discovers this API through', () => {
     ]);
   });
 
-  it('publishes metadata whose resource is exactly that URL', async () => {
+  // Poppy 1.0 §3.2 and §4.5: one resource, the site. Descope's issuer lists only
+  // https://northbound.camp in protected_resources, so an API that named itself
+  // .../api/agent/v1 was one Muse refused to call ("Northbound does not serve that
+  // resource").
+  it('publishes the site as its one resource, with the issuer', async () => {
     process.env.DESCOPE_ISSUER = 'https://auth.northbound.camp/v1/apps/P3KIVAYZ';
-    const { GET } = await import(
-      '@/app/.well-known/oauth-protected-resource/api/agent/v1/route'
-    );
+    const { GET } = await import('@/app/.well-known/oauth-protected-resource/route');
 
-    const body = await (await GET(
-      request('/.well-known/oauth-protected-resource/api/agent/v1'),
-    )).json();
+    const body = await (await GET(request('/.well-known/oauth-protected-resource'))).json();
 
-    // A document whose `resource` names anything else is one a client discards: it asked
-    // about one resource and was answered about another.
-    expect(body.resource).toBe(`${ORIGIN}/api/agent/v1`);
+    expect(body.resource).toBe(ORIGIN);
     expect(body.authorization_servers).toEqual([
       'https://auth.northbound.camp/v1/apps/P3KIVAYZ',
     ]);
     expect(body.scopes_supported).toEqual(['orders:read', 'orders:write']);
   });
 
-  // The path is derived, not written down: RFC 9728 puts the well-known segment BETWEEN
-  // the origin and the resource's path, and a client builds the same URL for itself.
-  it('is published where a client will look for it', async () => {
+  it("points a 401 at the site's metadata, not a separate API resource", async () => {
     const { resourceMetadataUrl } = await import('@/lib/api/resource');
 
     expect(resourceMetadataUrl(request('/api/agent/v1/orders'))).toBe(
-      `${ORIGIN}/.well-known/oauth-protected-resource/api/agent/v1`,
+      `${ORIGIN}/.well-known/oauth-protected-resource`,
     );
   });
 

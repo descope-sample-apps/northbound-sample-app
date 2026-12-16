@@ -4,6 +4,7 @@ import { db } from '@/db/client';
 import { customers, type Customer } from '@/db/schema';
 import { createDemoCustomer } from './demoSignup';
 import { recordAgentVisit } from './knownAgents';
+import { ORGANIZATION_DOMAIN } from '@/lib/api/resource';
 
 /**
  * THE GRAFT: Northbound's only agent code.
@@ -153,8 +154,18 @@ function acceptedAudiences(): string | string[] | undefined {
     .filter(Boolean);
 
   if (configured.length === 0) return undefined;
-  return configured.length === 1 ? configured[0] : configured;
+
+  // THE SITE IS ALWAYS ONE OF THEM. Poppy 1.0 has one sign-in cover every resource a
+  // Company has (§4.5), and Descope mints agent tokens for its default audience,
+  // https://northbound.camp — the only resource its discovery document lists in
+  // `protected_resources`. A token for the site is a token for this API. Refusing it
+  // here, while accepting only the API's own path, is what left Muse signed in and
+  // unable to read an order.
+  const accepted = [...new Set([...configured, SITE_RESOURCE])];
+  return accepted.length === 1 ? accepted[0] : accepted;
 }
+
+const SITE_RESOURCE = `https://${ORGANIZATION_DOMAIN}`;
 
 /**
  * The token's claims, read WITHOUT verifying it, to describe a rejection on the log.

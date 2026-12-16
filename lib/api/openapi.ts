@@ -46,7 +46,8 @@ export function openApiDocument(baseUrl: string, openIdConnectUrl?: string) {
         + `Reading needs ${SCOPE_READ}; changing the cart, saving a shipping address or `
         + `placing an order needs ${SCOPE_WRITE}, which also satisfies a read. `
         + 'Sign-in is described in /.well-known/poppy.json, and the authorization server '
-        + 'for this API in /.well-known/oauth-protected-resource/api/agent/v1. '
+        + 'for it in /.well-known/oauth-protected-resource. One sign-in covers the whole site: '
+        + 'tokens are issued for the resource https://northbound.camp, and this API accepts them. '
         + 'Orders record which assistant placed them. '
         // PAYMENT, SAID BEFORE SIGN-IN. An assistant decides how it will pay before it has
         // a token to read listCheckoutOptions with, and one that read only "place orders"

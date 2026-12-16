@@ -336,6 +336,16 @@ describe('the resource the token is for (DESCOPE_AUDIENCE)', () => {
     expect((await resolveAgentToken(await token({ aud: API })))?.customer.id).toBe(82731);
   });
 
+  // Poppy 1.0: one sign-in covers every resource. Descope mints agent tokens for the site,
+  // so whatever DESCOPE_AUDIENCE lists, a token for https://northbound.camp is accepted.
+  it('always accepts a token issued for the site itself', async () => {
+    process.env.DESCOPE_AUDIENCE = API;
+    const { resolveAgentToken } = await import('@/lib/agentSession/descope');
+
+    expect((await resolveAgentToken(await token({ aud: 'https://northbound.camp' })))?.customer.id).toBe(82731);
+    expect(await resolveAgentToken(await token({ aud: 'https://northbound.camp/elsewhere' }))).toBeNull();
+  });
+
   // Unset still means no audience check at all, which is what keeps the store runnable
   // with nothing but a discovery URL.
   it('checks nothing when the setting is empty', async () => {
