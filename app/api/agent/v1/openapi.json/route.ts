@@ -10,9 +10,8 @@ export const dynamic = 'force-dynamic';
  * The description poppy.json's `apis` entry points at.
  *
  * Served from the API's own base path, so the document and the resource it describes are
- * the same origin and the same prefix. An agent that has fetched this learns the resource
- * identifier from `servers[0].url` — which is what it then asks for a token for, and what
- * /.well-known/oauth-protected-resource/api/agent/v1 answers about.
+ * the same origin and the same prefix. `servers[0].url` says where the API is served; the
+ * resource its tokens are for is the site itself (lib/api/resource.ts, siteResource).
  */
 export async function GET(request: Request) {
   return Response.json(openApiDocument(apiBaseUrl(request), openIdConnectUrl()), {

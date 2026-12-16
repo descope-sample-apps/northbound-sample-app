@@ -85,12 +85,12 @@ const AGENT_DIR = join('lib', 'agentSession');
 const AGENT_API_DIRS = [join('app', 'api', 'agent'), join('lib', 'api')];
 
 /**
- * The agent API's protected resource metadata (RFC 9728). It lives at a path derived from
- * the API's own URL rather than next to it, which is why it is a storefront file by
- * location and agent code by content.
+ * The site's protected resource metadata (RFC 9728, Poppy 1.0 §3.2), which the agent API's
+ * 401s point to. It lives at the well-known path rather than next to the API, which is
+ * why it is a storefront file by location and agent code by content.
  */
 const AGENT_METADATA_ROUTE = join(
-  'app', '.well-known', 'oauth-protected-resource', 'api', 'agent', 'v1', 'route.ts',
+  'app', '.well-known', 'oauth-protected-resource', 'route.ts',
 );
 
 /**
