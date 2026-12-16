@@ -50,13 +50,21 @@ afterEach(async () => {
 });
 
 function token(claims: Record<string, unknown> = {}) {
-  return new SignJWT({ email: 'alice@example.com', ...claims })
+  return new SignJWT({ email: 'alice@example.com', drn: 'DS', ...claims })
     .setProtectedHeader({ alg: 'RS256', kid: 'k1' })
     .setIssuer(ISSUER)
     .setSubject('U1')
     .setIssuedAt()
     .setExpirationTime('10m')
     .sign(signingKey);
+}
+
+async function post(path: string, body: unknown, bearer?: string): Promise<Request> {
+  return new Request(`${ORIGIN}/api/app/v1${path}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) },
+    body: JSON.stringify(body),
+  });
 }
 
 async function get(path: string, bearer?: string): Promise<Request> {
@@ -127,9 +135,10 @@ describe('the customer app API', () => {
   it('serves who is signed in, and the categories', async () => {
     const me = (await import('@/app/api/app/v1/me/route')).GET;
     expect(await (await me(await get('/me', await token()), noContext)).json())
-      .toEqual({ name: 'Alice Chen', email: 'alice@example.com' });
+      .toMatchObject({ name: 'Alice Chen', email: 'alice@example.com', email_verified: expect.any(Boolean) });
+    expect(Date.parse((await (await me(await get('/me', await token()), noContext)).json()).customer_since)).not.toBeNaN();
     const categories = (await import('@/app/api/app/v1/categories/route')).GET;
-    const body = await (await categories(await get('/categories', await token()), noContext)).json();
+    const body = await (await categories()).json();
     expect(body.categories[0]).toHaveProperty('slug');
   });
 
@@ -140,11 +149,93 @@ describe('the customer app API', () => {
       ['/orders', '@/app/api/app/v1/orders/route', noContext],
       ['/orders/1002', '@/app/api/app/v1/orders/[orderNumber]/route', orderContext('1002')],
       ['/assistants', '@/app/api/app/v1/assistants/route', noContext],
-      ['/categories', '@/app/api/app/v1/categories/route', noContext],
+      ['/cart', '@/app/api/app/v1/cart/route', noContext],
+      ['/addresses', '@/app/api/app/v1/addresses/route', noContext],
+      ['/payment-methods', '@/app/api/app/v1/payment-methods/route', noContext],
     ] as const) {
       const { GET } = await import(mod);
       expect((await GET(await get(path, agent), ctx)).status).toBe(401);
     }
+  });
+
+  it('serves the categories without signing in, as the website does', async () => {
+    const { GET } = await import('@/app/api/app/v1/categories/route');
+    const res = await GET();
+    expect(res.status).toBe(200);
+    expect((await res.json()).categories[0]).toHaveProperty('slug');
+  });
+
+  it('changes the name, as the website account page does', async () => {
+    const { PATCH, GET } = await import('@/app/api/app/v1/me/route');
+    const t = await token();
+    const req = new Request(`${ORIGIN}/api/app/v1/me`, {
+      method: 'PATCH', headers: { 'content-type': 'application/json', authorization: `Bearer ${t}` },
+      body: JSON.stringify({ name: '  Alice Q. Chen ' }),
+    });
+    const res = await PATCH(req, noContext);
+    expect(res.status).toBe(200);
+    expect((await res.json()).name).toBe('Alice Q. Chen');
+    expect((await (await GET(await get('/me', t), noContext)).json()).name).toBe('Alice Q. Chen');
+
+    const blank = new Request(`${ORIGIN}/api/app/v1/me`, {
+      method: 'PATCH', headers: { 'content-type': 'application/json', authorization: `Bearer ${t}` },
+      body: JSON.stringify({ name: '   ' }),
+    });
+    expect((await PATCH(blank, noContext)).status).toBe(400);
+    const agent = await token({ act: { sub: 'agent-1' }, scope: 'orders:write' });
+    const asAgent = new Request(`${ORIGIN}/api/app/v1/me`, {
+      method: 'PATCH', headers: { 'content-type': 'application/json', authorization: `Bearer ${agent}` },
+      body: JSON.stringify({ name: 'Mallory' }),
+    });
+    expect((await PATCH(asAgent, noContext)).status).toBe(401);
+  });
+
+  it('serves saved addresses and payment methods, never more of a card than the website shows', async () => {
+    const addresses = (await import('@/app/api/app/v1/addresses/route')).GET;
+    const cards = (await import('@/app/api/app/v1/payment-methods/route')).GET;
+    const t = await token();
+    const a = (await (await addresses(await get('/addresses', t), noContext)).json()).addresses;
+    expect(a.length).toBeGreaterThan(0);
+    expect(a[0]).toMatchObject({ recipient: expect.any(String), line1: expect.any(String), postal_code: expect.any(String) });
+    const c = (await (await cards(await get('/payment-methods', t), noContext)).json()).payment_methods;
+    expect(c.length).toBeGreaterThan(0);
+    expect(Object.keys(c[0]).sort()).toEqual(['brand', 'exp_month', 'exp_year', 'holder_name', 'id', 'is_default', 'last4']);
+  });
+
+  it("serves the customer's cart, empty to start", async () => {
+    const { GET } = await import('@/app/api/app/v1/cart/route');
+    const res = await GET(await get('/cart', await token()), noContext);
+    expect(res.status).toBe(200);
+    const { cart } = await res.json();
+    expect(cart.items).toEqual([]);
+    expect(cart.subtotal_cents).toBe(0);
+  });
+
+  it('sets how many of a product the cart holds, and 0 removes it', async () => {
+    const { POST } = await import('@/app/api/app/v1/cart/items/route');
+    const t = await token();
+    const res = await POST(await post('/cart/items', { slug: 'trail-mug', quantity: 2 }, t), noContext);
+    expect(res.status).toBe(200);
+    let { cart } = await res.json();
+    expect(cart.items).toHaveLength(1);
+    expect(cart.items[0]).toMatchObject({ slug: 'trail-mug', quantity: 2 });
+    expect(cart.total_cents).toBeGreaterThan(0);
+
+    ({ cart } = await (await POST(await post('/cart/items', { slug: 'trail-mug', quantity: 1 }, t), noContext)).json());
+    expect(cart.items[0].quantity).toBe(1);
+
+    ({ cart } = await (await POST(await post('/cart/items', { slug: 'trail-mug', quantity: 0 }, t), noContext)).json());
+    expect(cart.items).toEqual([]);
+  });
+
+  it('refuses a bad cart change', async () => {
+    const { POST } = await import('@/app/api/app/v1/cart/items/route');
+    const t = await token();
+    expect((await POST(await post('/cart/items', { slug: 'trail-mug', quantity: -1 }, t), noContext)).status).toBe(400);
+    expect((await POST(await post('/cart/items', { quantity: 1 }, t), noContext)).status).toBe(400);
+    expect((await POST(await post('/cart/items', { slug: 'no-such-thing', quantity: 1 }, t), noContext)).status).toBe(404);
+    const agent = await token({ act: { sub: 'agent-1' }, scope: 'orders:write' });
+    expect((await POST(await post('/cart/items', { slug: 'trail-mug', quantity: 1 }, agent), noContext)).status).toBe(401);
   });
 
   it('refuses no token, without pointing anyone at resource metadata', async () => {
@@ -163,7 +254,7 @@ describe('the customer app API', () => {
 
   it('says invalid_token, not no_account, for an agent token whose email has no account', async () => {
     const { GET } = await import('@/app/api/app/v1/orders/route');
-    const res = await GET(await get('/orders', await token({ email: 'stranger@example.com', act: { sub: 'a' } })), noContext);
+    const res = await GET(await get('/orders', await token({ email: 'stranger@example.com', act: { sub: 'a' }, scope: 'openid orders:read' })), noContext);
     expect((await res.json()).error).toBe('invalid_token');
   });
 

@@ -1,4 +1,4 @@
-import { createRemoteJWKSet, jwtVerify } from 'jose';
+import { createRemoteJWKSet, decodeJwt, jwtVerify } from 'jose';
 import { sql } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { customers, type Customer } from '@/db/schema';
@@ -8,11 +8,17 @@ import { createDemoCustomer } from '@/lib/agentSession/demoSignup';
  * The customer's own Descope session, as the Northbound iOS app holds it.
  *
  * THIS IS NOT THE AGENT PATH, AND MUST NEVER ACCEPT WHAT THE AGENT PATH ACCEPTS. Agents get
- * tokens from an inbound app (an issuer under /v1/apps/) that name them in `act`, and they
+ * tokens from an inbound app that name them in `act`, and they
  * are confined to the scopes the customer approved on /api/agent/v1. The app API answers
- * for the customer in person: their orders, the assistants acting for them. A token that
- * names an actor, or that came from an inbound app, is an agent's however valid its
- * signature, and is refused here.
+ * for the customer in person: their orders, the assistants acting for them.
+ *
+ * The issuer can't tell the two apart: with Descope's OIDC-compliant JWT template, sign-in
+ * tokens and inbound app tokens are both issued by <base>/v1/apps/<project ID>, and signed
+ * with the same keys. Nor can `act` or `aud`: in the Northbound project, Descope sets act to
+ * an inbound app and aud to the agent API on plain sign-ins too. What does tell them apart:
+ * a sign-in session token has drn "DS" (a refresh token has "DSR") and no scope, while an
+ * OAuth access token, which is what an agent holds, always carries its scopes (the agent API
+ * needs orders:read or orders:write), and may name its client in azp.
  */
 export type CustomerSession = { customer: Customer; email: string };
 
@@ -34,12 +40,13 @@ function jwksFor(projectId: string) {
 
 /**
  * Which issuers a session token may name. Descope puts the project under its base URL,
- * which with a custom domain is that domain, and older tokens carry the bare project ID.
- * DESCOPE_SESSION_ISSUERS overrides both, comma-separated.
+ * which with a custom domain is that domain: under /v1/apps/ with the OIDC-compliant JWT
+ * template, without it on older projects, and older tokens still carry the bare project ID.
+ * DESCOPE_SESSION_ISSUERS overrides all three, comma-separated.
  */
 function acceptedIssuers(projectId: string): string[] {
   const configured = process.env.DESCOPE_SESSION_ISSUERS?.split(',').map((s) => s.trim()).filter(Boolean);
-  return configured?.length ? configured : [`${baseUrl()}/${projectId}`, projectId];
+  return configured?.length ? configured : [`${baseUrl()}/v1/apps/${projectId}`, `${baseUrl()}/${projectId}`, projectId];
 }
 
 /**
@@ -52,9 +59,23 @@ export type CustomerTokenResult =
   | { session: CustomerSession; noAccount?: undefined }
   | { session: null; noAccount: boolean };
 
-function reject(reason: string, noAccount = false): CustomerTokenResult {
-  console.warn(JSON.stringify({ event: 'app_token_rejected', reason }));
+function reject(reason: string, noAccount = false, got?: Record<string, unknown>): CustomerTokenResult {
+  console.warn(JSON.stringify({ event: 'app_token_rejected', reason, ...(got ? { got } : {}) }));
   return { session: null, noAccount };
+}
+
+/** The claims that decide acceptance, for the log. Never the token: it is a live credential. */
+function peek(token: string): Record<string, unknown> | undefined {
+  try {
+    const claims = decodeJwt(token);
+    return {
+      iss: claims.iss ?? null, drn: claims.drn ?? null, azp: claims.azp ?? null,
+      act: claims.act ?? null, aud: claims.aud ?? null, scope: claims.scope ?? null,
+      claims: Object.keys(claims).sort(),
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 /** The customer a session token belongs to, or null. Fails closed. */
@@ -71,13 +92,12 @@ export async function inspectCustomerToken(token: string): Promise<CustomerToken
     ({ payload } = await jwtVerify(token, jwksFor(projectId), { issuer: acceptedIssuers(projectId) }));
   } catch (error) {
     const code = (error as { code?: unknown }).code;
-    return reject(`not verified: ${typeof code === 'string' ? code : 'invalid token'}`);
+    return reject(`not verified: ${typeof code === 'string' ? code : 'invalid token'}`, false, peek(token));
   }
 
-  if (payload.act !== undefined) return reject('token names an actor, so it is an agent token');
-  if (typeof payload.iss === 'string' && payload.iss.includes('/v1/apps/')) {
-    return reject('token is from an inbound app, so it is an agent token');
-  }
+  if (payload.scope !== undefined) return reject('token carries scopes, so it is an OAuth access token, not a sign-in', false, peek(token));
+  if (payload.azp !== undefined) return reject('token was issued to an OAuth client, not signed in to directly');
+  if (payload.drn !== 'DS') return reject('not a session token', false, peek(token));
   if (typeof payload.email !== 'string' || !payload.email) {
     return reject('no email claim; add it to the session JWT template', true);
   }
