@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { db } from '@/db/client';
 import { addresses, orders, type Address } from '@/db/schema';
 import { NotFoundError, ValidationError } from './errors';
+import { withWriteLock } from './writeLock';
 
 const AddressSchema = z.object({
   id: z.number().int().positive().optional(),
@@ -28,8 +29,10 @@ export async function listAddresses(customerId: number): Promise<Address[]> {
     .orderBy(desc(addresses.isDefault), desc(addresses.createdAt));
 }
 
-async function clearDefaults(customerId: number): Promise<void> {
-  await db.update(addresses)
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+async function clearDefaults(tx: Tx, customerId: number): Promise<void> {
+  await tx.update(addresses)
     .set({ isDefault: false })
     .where(eq(addresses.customerId, customerId));
 }
@@ -37,8 +40,8 @@ async function clearDefaults(customerId: number): Promise<void> {
 /**
  * A validation message that says which field failed. The `min(1, …)` messages above
  * already name their field ("Label is required"), but Zod's built-in ones do not: a
- * too-long label and a too-long city both read "String must contain at most N
- * character(s)", and a wrong type reads "Expected string, received number". That message
+ * too-long label and a too-long city both read "Too big: expected string to have <=N
+ * characters", and a wrong type reads "Invalid input: expected string, received number". That message
  * is what the API hands back as `error_description`, so without the field an agent cannot
  * tell which of ten fields to fix. The path is spelled the way the API spells it
  * (`postalCode` is `postal_code` on the wire, per lib/api/addressBody.ts).
@@ -49,9 +52,31 @@ function describeIssue(issue: { path: PropertyKey[]; message: string }): string 
   return `${field}: ${issue.message}`;
 }
 
+/** What an order shows of its address. Changing any of these on a used row changes the order. */
+const SHOWN_ON_ORDERS = [
+  'label', 'recipient', 'line1', 'line2', 'city', 'region', 'postalCode', 'country', 'phone',
+] as const;
+
+export const ADDRESS_IN_USE =
+  'This address is used by past orders and cannot be changed. '
+  + 'Add a new one and make it your default instead.';
+
+/**
+ * Saves an address: a new one without `id`, a change to an existing one with it.
+ *
+ * `defaultIfFirst` makes a new address the default when the customer has none saved yet.
+ * It is decided inside the same locked transaction as the insert, so two first addresses
+ * sent at once cannot both end up default.
+ *
+ * AN ADDRESS ORDERS USE CANNOT BE CHANGED. orders.shipping_address_id points at the row
+ * and order pages read it live, so editing it would rewrite where every past order went,
+ * including placed orders not yet shipped. Only making it the default is allowed, which
+ * orders do not show. deleteAddress refuses the same rows for the same reason.
+ */
 export async function upsertAddress(
   customerId: number,
   raw: AddressInput,
+  options: { defaultIfFirst?: boolean } = {},
 ): Promise<Address> {
   const parsed = AddressSchema.safeParse(raw);
   if (!parsed.success) throw new ValidationError(describeIssue(parsed.error.issues[0]));
@@ -63,33 +88,49 @@ export async function upsertAddress(
     phone: values.phone ?? null,
   };
 
-  if (id !== undefined) {
-    // Scoped by customerId: editing someone else's address is NOT FOUND, not
-    // FORBIDDEN, because "forbidden" would confirm the row exists. Clearing
-    // defaults happens only after the row is known to belong to this customer,
-    // so a failed attempt cannot strip their existing default.
-    const [exists] = await db.select().from(addresses)
-      .where(and(eq(addresses.id, id), eq(addresses.customerId, customerId)))
-      .limit(1);
-    if (!exists) throw new NotFoundError('Address');
+  return withWriteLock(() => db.transaction(async (tx) => {
+    if (id !== undefined) {
+      // Scoped by customerId: editing someone else's address is NOT FOUND, not
+      // FORBIDDEN, because "forbidden" would confirm the row exists. Clearing
+      // defaults happens only after the row is known to belong to this customer,
+      // so a failed attempt cannot strip their existing default.
+      const [exists] = await tx.select().from(addresses)
+        .where(and(eq(addresses.id, id), eq(addresses.customerId, customerId)))
+        .limit(1);
+      if (!exists) throw new NotFoundError('Address');
 
-    if (normalized.isDefault) await clearDefaults(customerId);
+      if (SHOWN_ON_ORDERS.some((field) => normalized[field] !== exists[field])) {
+        const [used] = await tx.select({ id: orders.id }).from(orders)
+          .where(eq(orders.shippingAddressId, id))
+          .limit(1);
+        if (used) throw new ValidationError(ADDRESS_IN_USE);
+      }
 
-    const [updated] = await db.update(addresses)
-      .set(normalized)
-      .where(and(eq(addresses.id, id), eq(addresses.customerId, customerId)))
+      if (normalized.isDefault) await clearDefaults(tx, customerId);
+
+      const [updated] = await tx.update(addresses)
+        .set(normalized)
+        .where(and(eq(addresses.id, id), eq(addresses.customerId, customerId)))
+        .returning();
+
+      return updated;
+    }
+
+    if (options.defaultIfFirst && !normalized.isDefault) {
+      const [any] = await tx.select({ id: addresses.id }).from(addresses)
+        .where(eq(addresses.customerId, customerId))
+        .limit(1);
+      if (!any) normalized.isDefault = true;
+    }
+
+    if (normalized.isDefault) await clearDefaults(tx, customerId);
+
+    const [created] = await tx.insert(addresses)
+      .values({ ...normalized, customerId, createdAt: new Date() })
       .returning();
 
-    return updated;
-  }
-
-  if (normalized.isDefault) await clearDefaults(customerId);
-
-  const [created] = await db.insert(addresses)
-    .values({ ...normalized, customerId, createdAt: new Date() })
-    .returning();
-
-  return created;
+    return created;
+  }));
 }
 
 export async function deleteAddress(customerId: number, id: number): Promise<void> {
@@ -124,8 +165,10 @@ export async function setDefaultAddress(customerId: number, id: number): Promise
     .limit(1);
   if (!exists) throw new NotFoundError('Address');
 
-  await clearDefaults(customerId);
-  await db.update(addresses)
-    .set({ isDefault: true })
-    .where(and(eq(addresses.id, id), eq(addresses.customerId, customerId)));
+  await withWriteLock(() => db.transaction(async (tx) => {
+    await clearDefaults(tx, customerId);
+    await tx.update(addresses)
+      .set({ isDefault: true })
+      .where(and(eq(addresses.id, id), eq(addresses.customerId, customerId)));
+  }));
 }

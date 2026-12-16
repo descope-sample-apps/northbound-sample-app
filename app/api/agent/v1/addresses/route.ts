@@ -24,10 +24,9 @@ export const GET = withAgent('read', async (_request, session) => {
  * edit or remove it on the website — and nothing here touches payment methods, which an
  * assistant never handles (see GET /checkout-options for the link the customer uses).
  *
- * A customer's first address becomes their default, since an order with no address_id
- * ships to the default and there would otherwise be none. That holds even when the
- * request sends `is_default: false` — honouring it would leave the customer with no
- * default at all, which is not a state the rest of the API is written for.
+ * A customer's first address becomes their default, even when the request sends
+ * `is_default: false`, so the customer always has a default. The service decides this
+ * in the same transaction as the insert, so two first addresses cannot both be default.
  */
 export const POST = withAgent('write', async (request, session) => {
   const body = await readJson(request);
@@ -35,11 +34,6 @@ export const POST = withAgent('write', async (request, session) => {
   if (body.id !== undefined) return badRequest('Send no id: use PATCH /addresses/{id} to change one.');
 
   const customerId = session.customer.id;
-  const input = addressFromBody(body);
-  if (input.isDefault !== true && (await listAddresses(customerId)).length === 0) {
-    input.isDefault = true;
-  }
-
-  const address = await upsertAddress(customerId, input);
+  const address = await upsertAddress(customerId, addressFromBody(body), { defaultIfFirst: true });
   return jsonResponse({ acting_for: session.email, actor: session.agent, address: addressShape(address) }, 201);
 });

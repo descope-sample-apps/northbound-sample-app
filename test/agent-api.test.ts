@@ -396,6 +396,56 @@ describe('addresses and the card link', () => {
     expect(res.status).toBe(404);
   });
 
+  /** Places an order for Alice that ships to her seeded default address, and returns that address. */
+  async function addressAnOrderUsed() {
+    const { addToCart } = await import('@/lib/services/cart');
+    const { placeOrder } = await import('@/lib/services/orders');
+    const [address] = await tdb.db.select().from(schema.addresses)
+      .where(eq(schema.addresses.customerId, ids.alice));
+    const [card] = await tdb.db.select().from(schema.paymentMethods)
+      .where(eq(schema.paymentMethods.customerId, ids.alice));
+    await addToCart({ customerId: ids.alice }, ids.productIds[2], 1);
+    await placeOrder(ids.alice, { addressId: address.id, paymentMethodId: card.id });
+    return address;
+  }
+  const patchAddress = async (id: number, body: unknown) => {
+    const { PATCH } = await import('@/app/api/agent/v1/addresses/[id]/route');
+    return PATCH(
+      request(`/api/agent/v1/addresses/${id}`, { method: 'PATCH', token: 'good-token', body: JSON.stringify(body) }),
+      { params: Promise.resolve({ id: String(id) }) },
+    );
+  };
+
+  it('refuses to change an address an order used, so past orders keep where they went', async () => {
+    const used = await addressAnOrderUsed();
+    signedIn(ids.alice, ['orders:write']);
+    const res = await patchAddress(used.id, { line1: '9 Elsewhere Rd' });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error_description).toMatch(/used by past orders/);
+    const [after] = await tdb.db.select().from(schema.addresses).where(eq(schema.addresses.id, used.id));
+    expect(after.line1).toBe(used.line1);
+  });
+
+  it('still lets an address an order used become the default', async () => {
+    const used = await addressAnOrderUsed();
+    signedIn(ids.alice, ['orders:write']);
+    const { POST } = await import('@/app/api/agent/v1/addresses/route');
+    await POST(post({ ...HOME, is_default: true }), undefined);
+    const res = await patchAddress(used.id, { is_default: true });
+    expect(res.status).toBe(200);
+    expect((await res.json()).address.is_default).toBe(true);
+  });
+
+  it('makes only one of two first addresses sent at once the default', async () => {
+    await newCustomer();
+    signedIn(DAN, ['orders:write']);
+    const { POST } = await import('@/app/api/agent/v1/addresses/route');
+    await Promise.all([POST(post(HOME), undefined), POST(post({ ...HOME, label: 'Work' }), undefined)]);
+    const rows = await tdb.db.select().from(schema.addresses).where(eq(schema.addresses.customerId, DAN));
+    expect(rows).toHaveLength(2);
+    expect(rows.filter((r) => r.isDefault)).toHaveLength(1);
+  });
+
   it('gives the link to add a card in checkout options', async () => {
     signedIn(ids.alice, ['orders:read']);
     const { GET } = await import('@/app/api/agent/v1/checkout-options/route');

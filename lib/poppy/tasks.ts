@@ -61,8 +61,11 @@ you read the cart and orders, so \`orders:read\` is not needed for buying.
   address and save it with \`POST /addresses\` (addAddress), then pass the \`id\` it
   returns as \`address_id\` to \`POST /orders\`. Only a customer's *first* address becomes
   their default, so an order that sends no \`address_id\` after you add a second one ships
-  to the old address. Change an existing one with \`PATCH /addresses/{id}\`
-  (updateAddress), and send \`is_default: true\` to make it the default from then on.
+  to the old address. Send \`is_default: true\` when adding it to make it the default
+  from then on. To ship somewhere new, always add an address rather than editing one:
+  \`PATCH /addresses/{id}\` (updateAddress) refuses to change an address that past
+  orders used, since orders show it. PATCH with only \`is_default: true\` makes an
+  existing address the default.
 - **No saved card:** give the customer \`add_payment_method_url\` from the response and
   ask them to add a card there themselves, then continue. Never ask for card details:
   no endpoint accepts them, and you must not collect them.

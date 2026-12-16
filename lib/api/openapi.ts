@@ -90,7 +90,7 @@ export function openApiDocument(baseUrl: string, openIdConnectUrl?: string) {
         // lib/api/shapes.ts). `id` is the one an agent sends back as address_id.
         Address: {
           type: 'object',
-          required: ['id', 'label', 'recipient', 'line1', 'city', 'region', 'postal_code', 'country', 'is_default'],
+          required: ['id', 'label', 'recipient', 'line1', 'line2', 'city', 'region', 'postal_code', 'country', 'is_default'],
           properties: {
             id: { type: 'integer', description: 'Send this as address_id to placeOrder to ship there.' },
             label: { type: 'string' },
@@ -375,7 +375,7 @@ export function openApiDocument(baseUrl: string, openIdConnectUrl?: string) {
           operationId: 'addAddress',
           summary: 'Save a new shipping address',
           description: 'For an address the customer gave you. Their first address becomes '
-            + 'the default, a later one does not — so pass the id this returns as '
+            + 'the default. A later one is not, unless sent with is_default: true — so pass the id this returns as '
             + 'address_id to placeOrder, or the order ships to the earlier address. '
             + 'The customer can edit or remove it on the website.',
           security: secured(SCOPE_WRITE),
@@ -406,7 +406,9 @@ export function openApiDocument(baseUrl: string, openIdConnectUrl?: string) {
           operationId: 'updateAddress',
           summary: 'Change a saved address',
           description: 'Changes only the fields sent. is_default: true makes it the address '
-            + 'orders ship to by default. There is no delete: the customer removes addresses.',
+            + 'orders ship to by default. An address that orders already used cannot be changed '
+            + '(400), because orders show it: add a new one with is_default: true instead. '
+            + 'Making a used address the default is still allowed. There is no delete.',
           security: secured(SCOPE_WRITE),
           parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
           requestBody: {
