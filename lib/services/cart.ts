@@ -185,6 +185,36 @@ export async function updateCartItem(
   await touch(cart.id);
 }
 
+/**
+ * Sets one line to exactly `quantity` (0 removes it), adding the line if the cart doesn't have
+ * it. Set, not add, so a retried request can't double up: under the write lock and as one
+ * upsert, overlapping requests each leave `quantity` and never race into the unique
+ * (cart, product) constraint. Only an active product can be set to a positive quantity.
+ */
+export async function setCartItem(owner: CartOwner, productId: number, quantity: number): Promise<void> {
+  if (quantity === 0) return removeFromCart(owner, productId);
+  const qty = parseQuantity(quantity);
+
+  return withWriteLock(async () => {
+    const [product] = await db
+      .select()
+      .from(products)
+      .where(and(eq(products.id, productId), eq(products.isActive, true)))
+      .limit(1);
+
+    if (!product) throw new NotFoundError('Product');
+    if (qty > product.stockQty) throw new OutOfStockError(product.name, product.stockQty);
+
+    const cart = await getOrCreateCart(owner);
+    await db
+      .insert(cartItems)
+      .values({ cartId: cart.id, productId, quantity: qty })
+      .onConflictDoUpdate({ target: [cartItems.cartId, cartItems.productId], set: { quantity: qty } });
+
+    await touch(cart.id);
+  });
+}
+
 export async function removeFromCart(owner: CartOwner, productId: number): Promise<void> {
   const cart = await getOrCreateCart(owner);
 

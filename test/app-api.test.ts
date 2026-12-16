@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { generateKeyPair, exportJWK, SignJWT, type CryptoKey as JoseKey } from 'jose';
 import { eq } from 'drizzle-orm';
 import { withTestDb, seedMinimal, type TestDb } from './harness';
-import { addresses, orders, paymentMethods } from '@/db/schema';
+import { addresses, orders, paymentMethods, products } from '@/db/schema';
 
 let tdb: TestDb;
 
@@ -52,7 +52,7 @@ afterEach(async () => {
 function token(claims: Record<string, unknown> = {}) {
   return new SignJWT({ email: 'alice@example.com', drn: 'DS', ...claims })
     .setProtectedHeader({ alg: 'RS256', kid: 'k1' })
-    .setIssuer(ISSUER)
+    .setIssuer(typeof claims.iss === 'string' ? claims.iss : ISSUER)
     .setSubject('U1')
     .setIssuedAt()
     .setExpirationTime('10m')
@@ -226,6 +226,64 @@ describe('the customer app API', () => {
 
     ({ cart } = await (await POST(await post('/cart/items', { slug: 'trail-mug', quantity: 0 }, t), noContext)).json());
     expect(cart.items).toEqual([]);
+  });
+
+  describe('on a custom domain', () => {
+    // Descope names the custom domain as the issuer, not DESCOPE_BASE_URL.
+    async function meWithPublishedIssuer(published: string, tokenIssuer: string) {
+      const discovery = `https://auth.shop.test/discovery-${Math.random()}`;
+      const fetchKeys = globalThis.fetch;
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if (url === discovery) return Response.json({ issuer: published, jwks_uri: JWKS });
+        return fetchKeys(input);
+      }) as typeof fetch;
+      process.env.DESCOPE_DISCOVERY_URL = discovery;
+      const { resetAgentSessionCache } = await import('@/lib/agentSession/descope');
+      resetAgentSessionCache();
+      try {
+        const { GET } = await import('@/app/api/app/v1/me/route');
+        return await GET(await get('/me', await token({ iss: tokenIssuer })), noContext);
+      } finally {
+        delete process.env.DESCOPE_DISCOVERY_URL;
+      }
+    }
+
+    it('accepts the issuer Descope publishes for this project', async () => {
+      const issuer = 'https://auth.shop.test/v1/apps/P1';
+      expect((await meWithPublishedIssuer(issuer, issuer)).status).toBe(200);
+    });
+
+    it("refuses a published issuer that names another project", async () => {
+      const issuer = 'https://auth.shop.test/v1/apps/P2';
+      expect((await meWithPublishedIssuer(issuer, issuer)).status).toBe(401);
+    });
+  });
+
+  it('leaves the requested quantity when the same set arrives twice at once', async () => {
+    const { POST } = await import('@/app/api/app/v1/cart/items/route');
+    const t = await token();
+    const results = await Promise.all([
+      POST(await post('/cart/items', { slug: 'trail-mug', quantity: 2 }, t), noContext),
+      POST(await post('/cart/items', { slug: 'trail-mug', quantity: 2 }, t), noContext),
+    ]);
+    expect(results.map((r) => r.status)).toEqual([200, 200]);
+    const { cart } = await results[1].json();
+    expect(cart.items).toHaveLength(1);
+    expect(cart.items[0].quantity).toBe(2);
+  });
+
+  it('removes a product that was taken off sale after it went in the cart', async () => {
+    const { POST } = await import('@/app/api/app/v1/cart/items/route');
+    const t = await token();
+    await POST(await post('/cart/items', { slug: 'trail-mug', quantity: 1 }, t), noContext);
+    await tdb.db.update(products).set({ isActive: false }).where(eq(products.slug, 'trail-mug'));
+
+    const res = await POST(await post('/cart/items', { slug: 'trail-mug', quantity: 0 }, t), noContext);
+    expect(res.status).toBe(200);
+    expect((await res.json()).cart.items).toEqual([]);
+    // Adding it again is refused: it isn't on sale.
+    expect((await POST(await post('/cart/items', { slug: 'trail-mug', quantity: 1 }, t), noContext)).status).toBe(404);
   });
 
   it('refuses a bad cart change', async () => {
