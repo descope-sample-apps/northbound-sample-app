@@ -49,7 +49,7 @@ export async function GET(request: Request) {
       // lib/agentSession/descope.ts accepts; a token with neither doesn't sign an agent in.
       scopes: {
         'orders:read': 'See your orders and what you have in your cart',
-        'orders:write': 'Place an order with your saved address and card',
+        'orders:write': 'Place orders with your saved card, and add or change where they ship',
         // §6's scope, in the words it is approved in. Northbound's website applies the
         // cookie's scopes rather than treating this as the run of the account, so it
         // allows nothing the two above don't — which is exactly what it has to say.

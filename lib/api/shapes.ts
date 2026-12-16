@@ -120,6 +120,16 @@ export function orderDetailShape(order: OrderDetail, origin: string) {
   };
 }
 
+/**
+ * Where the customer adds a card themselves. An assistant hands this link over instead of
+ * collecting card details: no endpoint here accepts a card number, and Agent Edge blocks
+ * this page to agents, so the customer is the only one who can open it. It is a plain URL,
+ * not a sign-in link — the customer signs in on it as usual.
+ */
+export function addPaymentMethodUrl(origin: string): string {
+  return `${origin}/account/payment-methods`;
+}
+
 export function addressShape(address: Address) {
   return {
     id: address.id,

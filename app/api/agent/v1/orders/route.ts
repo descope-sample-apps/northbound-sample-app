@@ -1,5 +1,5 @@
 import { withAgent, readJson, badRequest, jsonResponse, publicOrigin } from '@/lib/api/bearer';
-import { orderDetailShape, orderSummaryShape } from '@/lib/api/shapes';
+import { addPaymentMethodUrl, orderDetailShape, orderSummaryShape } from '@/lib/api/shapes';
 import { getOrder, listOrders, placeOrder } from '@/lib/services/orders';
 import { listAddresses } from '@/lib/services/addresses';
 import { listPaymentMethods } from '@/lib/services/paymentMethods';
@@ -71,13 +71,17 @@ export const POST = withAgent('write', async (request, session) => {
   const customerId = session.customer.id;
 
   // Omitted ids mean the customer's defaults. That is not a shortcut this endpoint
-  // invented: orders:write is published as "Place an order with your saved address and
-  // card", so the saved ones are exactly what the customer approved it to use.
+  // invented: orders:write is published as "Place orders with your saved card, and add or
+  // change where they ship" (lib/agentSession/knownAgents.ts), so the saved ones are
+  // exactly what the customer approved it to use. An assistant that means a different
+  // address — one it has just added, say — names it with address_id.
   let addressId = body.address_id;
   if (addressId === undefined) {
     const addresses = await listAddresses(customerId);
     const chosen = addresses.find((a) => a.isDefault) ?? addresses[0];
-    if (!chosen) return badRequest('This customer has no saved address. Ask them to add one.');
+    if (!chosen) {
+      return badRequest('This customer has no saved address. Ask them where to ship it and add it with POST /addresses.');
+    }
     addressId = chosen.id;
   }
 
@@ -86,7 +90,17 @@ export const POST = withAgent('write', async (request, session) => {
     const methods = await listPaymentMethods(customerId);
     const chosen = methods.find((m) => m.isDefault) ?? methods[0];
     if (!chosen) {
-      return badRequest('This customer has no saved payment method. Ask them to add one.');
+      // The link rides on the refusal, so the assistant can hand it straight to the
+      // customer: "add a card here, then I'll place the order".
+      const url = addPaymentMethodUrl(publicOrigin(request));
+      return Response.json(
+        {
+          error: 'invalid',
+          error_description: `This customer has no saved payment method. Give them ${url} to add one themselves, then try again.`,
+          add_payment_method_url: url,
+        },
+        { status: 400, headers: { 'cache-control': 'no-store' } },
+      );
     }
     paymentMethodId = chosen.id;
   }

@@ -130,7 +130,7 @@ describe('what the customer is shown', () => {
     const [assistant] = await listAssistants(ALICE);
     expect(assistant.allowed).toEqual([
       'See your orders and what you have in your cart',
-      'Place an order with your saved address and card',
+      'Place orders with your saved card, and add or change where they ship',
     ]);
   });
 

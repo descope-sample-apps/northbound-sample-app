@@ -295,6 +295,181 @@ describe('the cart', () => {
   });
 });
 
+describe('addresses and the card link', () => {
+  const HOME = {
+    label: 'Home', recipient: 'Bob Ferreira', line1: '1 Pine St', city: 'Portland',
+    region: 'OR', postal_code: '97201',
+  };
+  /** A customer with nothing saved: no address, no card, no orders. */
+  const DAN = 60117;
+  async function newCustomer() {
+    await tdb.db.insert(schema.customers).values({
+      id: DAN, email: 'dan@example.com', name: 'Dan Okafor', emailVerified: true,
+      passwordHash: null, authBackend: 'local', signupOrigin: 'web', passwordSetAt: null,
+      createdAt: new Date(),
+    });
+  }
+  const post = (body: unknown) => request('/api/agent/v1/addresses', {
+    method: 'POST', token: 'good-token', body: JSON.stringify(body),
+  });
+
+  it('adds an address with orders:write, and a first address becomes the default', async () => {
+    await newCustomer();
+    signedIn(DAN, ['orders:write']);
+    const { POST, GET } = await import('@/app/api/agent/v1/addresses/route');
+    const res = await POST(post(HOME), undefined);
+    expect(res.status).toBe(201);
+    const { address } = await res.json();
+    expect(address).toMatchObject({ label: 'Home', postal_code: '97201', country: 'US', is_default: true });
+
+    const list = await (await GET(request('/api/agent/v1/addresses', { token: 'good-token' }), undefined)).json();
+    expect(list.addresses.map((a: { id: number }) => a.id)).toEqual([address.id]);
+  });
+
+  it('does not make a second address the default unless asked', async () => {
+    signedIn(ids.alice, ['orders:write']);
+    const { POST } = await import('@/app/api/agent/v1/addresses/route');
+    const { address } = await (await POST(post(HOME), undefined)).json();
+    expect(address.is_default).toBe(false);
+  });
+
+  it('makes the first address the default even when the request says otherwise', async () => {
+    // Honouring is_default: false here would leave the customer with no default at all,
+    // and placeOrder without an address_id has nothing to fall back to.
+    await newCustomer();
+    signedIn(DAN, ['orders:write']);
+    const { POST } = await import('@/app/api/agent/v1/addresses/route');
+    const { address } = await (await POST(post({ ...HOME, is_default: false }), undefined)).json();
+    expect(address.is_default).toBe(true);
+  });
+
+  it('refuses to add an address with only orders:read', async () => {
+    signedIn(ids.bob, ['orders:read']);
+    const { POST } = await import('@/app/api/agent/v1/addresses/route');
+    expect((await POST(post(HOME), undefined)).status).toBe(403);
+  });
+
+  it('names the missing field in a 400', async () => {
+    signedIn(ids.bob, ['orders:write']);
+    const { POST } = await import('@/app/api/agent/v1/addresses/route');
+    const res = await POST(post({ ...HOME, city: '' }), undefined);
+    expect(res.status).toBe(400);
+    expect((await res.json()).error_description).toMatch(/City/);
+  });
+
+  it('names the field when one is too long, which Zod alone does not', async () => {
+    // "String must contain at most 40 character(s)" is the same sentence for ten fields.
+    signedIn(ids.bob, ['orders:write']);
+    const { POST } = await import('@/app/api/agent/v1/addresses/route');
+    const res = await POST(post({ ...HOME, postal_code: '9'.repeat(21) }), undefined);
+    expect(res.status).toBe(400);
+    expect((await res.json()).error_description).toMatch(/postal_code/);
+  });
+
+  it('changes only the fields sent, and can make an address the default', async () => {
+    signedIn(ids.alice, ['orders:write']);
+    const { POST } = await import('@/app/api/agent/v1/addresses/route');
+    const { PATCH } = await import('@/app/api/agent/v1/addresses/[id]/route');
+    const { address } = await (await POST(post(HOME), undefined)).json();
+
+    const res = await PATCH(
+      request(`/api/agent/v1/addresses/${address.id}`, {
+        method: 'PATCH', token: 'good-token', body: JSON.stringify({ line2: 'Apt 4', is_default: true }),
+      }),
+      { params: Promise.resolve({ id: String(address.id) }) },
+    );
+    expect(res.status).toBe(200);
+    expect((await res.json()).address).toMatchObject({ line1: '1 Pine St', line2: 'Apt 4', is_default: true });
+  });
+
+  it("answers 404 for another customer's address", async () => {
+    const [alicesAddress] = await tdb.db.select().from(schema.addresses)
+      .where(eq(schema.addresses.customerId, ids.alice));
+    signedIn(ids.bob, ['orders:write']);
+    const { PATCH } = await import('@/app/api/agent/v1/addresses/[id]/route');
+    const res = await PATCH(
+      request(`/api/agent/v1/addresses/${alicesAddress.id}`, {
+        method: 'PATCH', token: 'good-token', body: JSON.stringify({ label: 'Mine now' }),
+      }),
+      { params: Promise.resolve({ id: String(alicesAddress.id) }) },
+    );
+    expect(res.status).toBe(404);
+  });
+
+  /** Places an order for Alice that ships to her seeded default address, and returns that address. */
+  async function addressAnOrderUsed() {
+    const { addToCart } = await import('@/lib/services/cart');
+    const { placeOrder } = await import('@/lib/services/orders');
+    const [address] = await tdb.db.select().from(schema.addresses)
+      .where(eq(schema.addresses.customerId, ids.alice));
+    const [card] = await tdb.db.select().from(schema.paymentMethods)
+      .where(eq(schema.paymentMethods.customerId, ids.alice));
+    await addToCart({ customerId: ids.alice }, ids.productIds[2], 1);
+    await placeOrder(ids.alice, { addressId: address.id, paymentMethodId: card.id });
+    return address;
+  }
+  const patchAddress = async (id: number, body: unknown) => {
+    const { PATCH } = await import('@/app/api/agent/v1/addresses/[id]/route');
+    return PATCH(
+      request(`/api/agent/v1/addresses/${id}`, { method: 'PATCH', token: 'good-token', body: JSON.stringify(body) }),
+      { params: Promise.resolve({ id: String(id) }) },
+    );
+  };
+
+  it('refuses to change an address an order used, so past orders keep where they went', async () => {
+    const used = await addressAnOrderUsed();
+    signedIn(ids.alice, ['orders:write']);
+    const res = await patchAddress(used.id, { line1: '9 Elsewhere Rd' });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error_description).toMatch(/used by past orders/);
+    const [after] = await tdb.db.select().from(schema.addresses).where(eq(schema.addresses.id, used.id));
+    expect(after.line1).toBe(used.line1);
+  });
+
+  it('still lets an address an order used become the default', async () => {
+    const used = await addressAnOrderUsed();
+    signedIn(ids.alice, ['orders:write']);
+    const { POST } = await import('@/app/api/agent/v1/addresses/route');
+    await POST(post({ ...HOME, is_default: true }), undefined);
+    const res = await patchAddress(used.id, { is_default: true });
+    expect(res.status).toBe(200);
+    expect((await res.json()).address.is_default).toBe(true);
+  });
+
+  it('makes only one of two first addresses sent at once the default', async () => {
+    await newCustomer();
+    signedIn(DAN, ['orders:write']);
+    const { POST } = await import('@/app/api/agent/v1/addresses/route');
+    await Promise.all([POST(post(HOME), undefined), POST(post({ ...HOME, label: 'Work' }), undefined)]);
+    const rows = await tdb.db.select().from(schema.addresses).where(eq(schema.addresses.customerId, DAN));
+    expect(rows).toHaveLength(2);
+    expect(rows.filter((r) => r.isDefault)).toHaveLength(1);
+  });
+
+  it('gives the link to add a card in checkout options', async () => {
+    signedIn(ids.alice, ['orders:read']);
+    const { GET } = await import('@/app/api/agent/v1/checkout-options/route');
+    const body = await (await GET(request('/api/agent/v1/checkout-options', { token: 'good-token' }), undefined)).json();
+    expect(body.add_payment_method_url).toBe(`${ORIGIN}/account/payment-methods`);
+  });
+
+  it('puts the link to add a card on the refusal when there is none', async () => {
+    const { addToCart } = await import('@/lib/services/cart');
+    await newCustomer();
+    await addToCart({ customerId: DAN }, ids.productIds[2], 1);
+    signedIn(DAN, ['orders:write']);
+    const { POST: addAddress } = await import('@/app/api/agent/v1/addresses/route');
+    await addAddress(post(HOME), undefined);
+
+    const { POST } = await import('@/app/api/agent/v1/orders/route');
+    const res = await POST(request('/api/agent/v1/orders', { method: 'POST', token: 'good-token', body: '{}' }), undefined);
+    expect(res.status).toBe(400);
+    const body = await res.json();
+    expect(body.add_payment_method_url).toBe(`${ORIGIN}/account/payment-methods`);
+    expect(body.error_description).toContain(`${ORIGIN}/account/payment-methods`);
+  });
+});
+
 describe('placing an order', () => {
   it('buys the cart, defaults to the saved address and card, and records the agent', async () => {
     const { addToCart } = await import('@/lib/services/cart');
@@ -433,7 +608,8 @@ describe('the documents an agent discovers this API through', () => {
     const doc = await (await GET(request('/api/agent/v1/openapi.json'))).json();
 
     expect(Object.keys(doc.paths).sort()).toEqual([
-      '/cart', '/cart/items', '/checkout-options', '/orders', '/orders/{orderNumber}', '/products',
+      '/addresses', '/addresses/{id}', '/cart', '/cart/items', '/checkout-options', '/orders',
+      '/orders/{orderNumber}', '/products',
     ]);
   });
 
