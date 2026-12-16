@@ -2,6 +2,7 @@ import { createRemoteJWKSet, decodeJwt, jwtVerify } from 'jose';
 import { sql } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { customers, type Customer } from '@/db/schema';
+import { descopeIssuer } from '@/lib/agentSession/descope';
 import { createDemoCustomer } from '@/lib/agentSession/demoSignup';
 
 /**
@@ -16,9 +17,12 @@ import { createDemoCustomer } from '@/lib/agentSession/demoSignup';
  * tokens and inbound app tokens are both issued by <base>/v1/apps/<project ID>, and signed
  * with the same keys. Nor can `act` or `aud`: in the Northbound project, Descope sets act to
  * an inbound app and aud to the agent API on plain sign-ins too. What does tell them apart:
- * a sign-in session token has drn "DS" (a refresh token has "DSR") and no scope, while an
- * OAuth access token, which is what an agent holds, always carries its scopes (the agent API
- * needs orders:read or orders:write), and may name its client in azp.
+ * - drn: a sign-in session token has "DS" (a refresh token has "DSR").
+ * - scope: a sign-in has none, while an OAuth access token, which is what an agent holds,
+ *   always carries its scopes (the agent API needs orders:read or orders:write).
+ * - azp: a sign-in never has one. This is first-party login: the customer signs in to
+ *   Northbound directly, so no OAuth client is involved. azp only appears in tokens Descope
+ *   issues to a third-party app, such as an agent, where it names that app's client ID.
  */
 export type CustomerSession = { customer: Customer; email: string };
 
@@ -44,9 +48,16 @@ function jwksFor(projectId: string) {
  * template, without it on older projects, and older tokens still carry the bare project ID.
  * DESCOPE_SESSION_ISSUERS overrides all three, comma-separated.
  */
-function acceptedIssuers(projectId: string): string[] {
+async function acceptedIssuers(projectId: string): Promise<string[]> {
   const configured = process.env.DESCOPE_SESSION_ISSUERS?.split(',').map((s) => s.trim()).filter(Boolean);
-  return configured?.length ? configured : [`${baseUrl()}/v1/apps/${projectId}`, `${baseUrl()}/${projectId}`, projectId];
+  if (configured?.length) return configured;
+  const issuers = [`${baseUrl()}/v1/apps/${projectId}`, `${baseUrl()}/${projectId}`, projectId];
+  // On a custom domain (auth.example.com), Descope names that domain as the issuer, not
+  // DESCOPE_BASE_URL. The agent API already reads the published issuer from
+  // DESCOPE_DISCOVERY_URL, so accept the same one here, as long as it names this project.
+  const published = await descopeIssuer();
+  if (published?.endsWith(`/${projectId}`) && !issuers.includes(published)) issuers.push(published);
+  return issuers;
 }
 
 /**
@@ -89,14 +100,15 @@ export async function inspectCustomerToken(token: string): Promise<CustomerToken
 
   let payload;
   try {
-    ({ payload } = await jwtVerify(token, jwksFor(projectId), { issuer: acceptedIssuers(projectId) }));
+    ({ payload } = await jwtVerify(token, jwksFor(projectId), { issuer: await acceptedIssuers(projectId) }));
   } catch (error) {
     const code = (error as { code?: unknown }).code;
     return reject(`not verified: ${typeof code === 'string' ? code : 'invalid token'}`, false, peek(token));
   }
 
   if (payload.scope !== undefined) return reject('token carries scopes, so it is an OAuth access token, not a sign-in', false, peek(token));
-  if (payload.azp !== undefined) return reject('token was issued to an OAuth client, not signed in to directly');
+  // First-party sign-ins never carry azp; only tokens issued to a third-party app (an agent) do.
+  if (payload.azp !== undefined) return reject('token names a third-party app in azp, so it is not a first-party sign-in', false, peek(token));
   if (payload.drn !== 'DS') return reject('not a session token', false, peek(token));
   if (typeof payload.email !== 'string' || !payload.email) {
     return reject('no email claim; add it to the session JWT template', true);

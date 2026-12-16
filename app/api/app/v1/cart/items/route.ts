@@ -1,7 +1,7 @@
 import { badRequest, jsonResponse, publicOrigin, readJson } from '@/lib/api/bearer';
 import { withCustomer } from '@/lib/api/appBearer';
 import { cartShape } from '@/lib/api/shapes';
-import { addToCart, getCart, updateCartItem } from '@/lib/services/cart';
+import { getCart, removeFromCart, setCartItem } from '@/lib/services/cart';
 import { getProductBySlug } from '@/lib/services/catalog';
 
 export const dynamic = 'force-dynamic';
@@ -20,14 +20,16 @@ export const POST = withCustomer(async (request, session) => {
     return badRequest('quantity must be a whole number of 0 or more.');
   }
 
-  // Throws NotFoundError for an unknown slug, which withCustomer turns into a 404.
-  const product = await getProductBySlug(slug);
   const owner = { customerId: session.customer.id };
-  const existing = (await getCart(owner)).items.find((line) => line.slug === slug);
-  if (existing) {
-    await updateCartItem(owner, product.id, quantity);
-  } else if (quantity > 0) {
-    await addToCart(owner, product.id, quantity);
+  if (quantity === 0) {
+    // Found by the cart line, not the catalog, so a product taken off sale can still be removed.
+    // Removing what isn't in the cart is already true: nothing to do.
+    const line = (await getCart(owner)).items.find((item) => item.slug === slug);
+    if (line) await removeFromCart(owner, line.productId);
+  } else {
+    // Throws NotFoundError for an unknown or inactive slug, which withCustomer turns into a 404.
+    const product = await getProductBySlug(slug);
+    await setCartItem(owner, product.id, quantity);
   }
 
   return jsonResponse({ cart: cartShape(await getCart(owner), publicOrigin(request)) });
