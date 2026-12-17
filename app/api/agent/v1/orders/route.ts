@@ -3,6 +3,8 @@ import { addPaymentMethodUrl, orderDetailShape, orderSummaryShape } from '@/lib/
 import { getOrder, listOrders, placeOrder } from '@/lib/services/orders';
 import { listAddresses } from '@/lib/services/addresses';
 import { listPaymentMethods } from '@/lib/services/paymentMethods';
+import { approvalResponse } from '@/lib/api/approvalShape';
+import { approvalsEnabled, requestApproval } from '@/lib/agentSession/orderApprovals';
 
 export const dynamic = 'force-dynamic';
 
@@ -59,22 +61,70 @@ export const GET = withAgent('read', async (request, session) => {
  * charge anything else, so a price that moved between the cart the assistant read and the
  * charge it is making comes back as 409 rather than as a surprise on the customer's card.
  *
- * No step-up here, unlike the storefront's checkout. lib/agentSession/stepUp.ts answers a
- * browser by redirecting it to the front door to collect the customer's approval, which is
- * not something an API client can follow. On this surface the scope IS the approval: a
- * token without orders:write was refused before this handler ran.
+ * WITH orders:write, THE SCOPE IS THE APPROVAL: the order is placed and this answers 201.
+ *
+ * WITH ONLY orders:read, THE CUSTOMER APPROVES THIS ONE PURCHASE ON THEIR PHONE. When the
+ * store has CIBA settings, it freezes the cart, has Descope push "Buy <items> for <total>.
+ * Code ABC123" to the Northbound app, and answers 202 with an approval to poll
+ * (GET /approvals/{id}). Without them it is 403 insufficient_scope, as it always was.
+ * lib/agentSession/stepUp.ts is the storefront's version of this, which redirects a
+ * browser to the Agent Edge front door; an API client can't follow that, so the store runs
+ * the request itself.
  */
 export const POST = withAgent('write', async (request, session) => {
+  const parsed = await orderRequest(request, session.customer.id);
+  if (parsed instanceof Response) return parsed;
+
+  const order = await placeOrder(session.customer.id, {
+    ...parsed,
+    // Recorded on the order itself, so the customer and support can always tell which
+    // assistant placed it and the customer can see it in their own order history.
+    placedByAgent: session.agent,
+  });
+
+  // Read the order back rather than reshaping the row placeOrder returns. The row has no
+  // items on it, and an assistant that has just spent the customer's money should be able
+  // to tell them what it bought, what it cost and where it is going without asking again.
+  const placed = await getOrder(session.customer.id, order.orderNumber);
+
+  return jsonResponse(
+    {
+      acting_for: session.email,
+      actor: session.agent,
+      order: orderDetailShape(placed, publicOrigin(request)),
+    },
+    201,
+  );
+}, {
+  onInsufficientScope: async (request, session) => {
+    if (!approvalsEnabled()) return null;
+
+    const parsed = await orderRequest(request, session.customer.id);
+    if (parsed instanceof Response) return parsed;
+
+    const approval = await requestApproval({ customer: session.customer, agent: session.agent, ...parsed });
+    return approvalResponse(approval, request, 202);
+  },
+});
+
+/**
+ * The order an assistant is asking for: the address and card (the customer's defaults when
+ * omitted) and the total it expects, or the 400 that says what is missing.
+ *
+ * Omitted ids mean the customer's defaults. That is not a shortcut this endpoint invented:
+ * orders:write is published as "Place orders with your saved card, and add or change where
+ * they ship" (lib/agentSession/knownAgents.ts), so the saved ones are exactly what the
+ * customer approved it to use — and when the customer approves on their phone instead, the
+ * order they approve ships to the same place on the same card. An assistant that means a
+ * different address — one it has just added, say — names it with address_id.
+ */
+async function orderRequest(
+  request: Request,
+  customerId: number,
+): Promise<Response | { addressId: number; paymentMethodId: number; expectedTotalCents?: number }> {
   const body = await readJson(request);
   if (!body) return badRequest('The request body must be a JSON object.');
 
-  const customerId = session.customer.id;
-
-  // Omitted ids mean the customer's defaults. That is not a shortcut this endpoint
-  // invented: orders:write is published as "Place orders with your saved card, and add or
-  // change where they ship" (lib/agentSession/knownAgents.ts), so the saved ones are
-  // exactly what the customer approved it to use. An assistant that means a different
-  // address — one it has just added, say — names it with address_id.
   let addressId = body.address_id;
   if (addressId === undefined) {
     const addresses = await listAddresses(customerId);
@@ -114,26 +164,5 @@ export const POST = withAgent('write', async (request, session) => {
     return badRequest('expected_total_cents must be a number.');
   }
 
-  const order = await placeOrder(customerId, {
-    addressId,
-    paymentMethodId,
-    ...(expected === undefined ? {} : { expectedTotalCents: expected }),
-    // Recorded on the order itself, so the customer and support can always tell which
-    // assistant placed it and the customer can see it in their own order history.
-    placedByAgent: session.agent,
-  });
-
-  // Read the order back rather than reshaping the row placeOrder returns. The row has no
-  // items on it, and an assistant that has just spent the customer's money should be able
-  // to tell them what it bought, what it cost and where it is going without asking again.
-  const placed = await getOrder(customerId, order.orderNumber);
-
-  return jsonResponse(
-    {
-      acting_for: session.email,
-      actor: session.agent,
-      order: orderDetailShape(placed, publicOrigin(request)),
-    },
-    201,
-  );
-});
+  return { addressId, paymentMethodId, ...(expected === undefined ? {} : { expectedTotalCents: expected }) };
+}

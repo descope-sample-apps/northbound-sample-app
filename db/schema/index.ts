@@ -8,3 +8,4 @@ export * from './catalog';
 export * from './commerce';
 export * from './account';
 export * from './agents';
+export * from './approvals';

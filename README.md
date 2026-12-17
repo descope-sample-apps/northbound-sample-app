@@ -71,13 +71,24 @@ An agent needs somewhere to spend the access it was given. Northbound publishes 
 | `POST /cart/items` | `orders:write` |
 | `GET /checkout-options` | `orders:read` — saved addresses and cards, read only |
 | `GET /orders`, `GET /orders/{orderNumber}` | `orders:read` |
-| `POST /orders` | `orders:write` |
+| `POST /orders` | `orders:write` — or `orders:read` and the customer's approval on their phone, see below |
+| `GET /approvals/{approvalId}` | `orders:read` — only the assistant that asked |
 
 Tokens go in `Authorization: Bearer`, never a cookie, and are checked by the same [`lib/agentSession/descope.ts`](lib/agentSession/descope.ts) the storefront uses. `orders:write` satisfies a read: an assistant allowed to buy with the customer's card is already allowed to see what it bought. The reverse never holds — `orders:read` is published as `changes: "none"`.
 
 A 401 carries `WWW-Authenticate` with `resource_metadata`, pointing at `/.well-known/oauth-protected-resource/api/agent/v1` (RFC 9728), so a client that arrives knowing nothing can find the authorization server from the refusal itself. Agent Edge publishes the matching document for the site at the bare well-known path and forwards this one through to the store.
 
 `POST /orders` buys what is in the cart; there is no `items` parameter, because taking one would mean either silently checking out whatever else the customer already had in their cart or quietly discarding it. Build the cart with `POST /cart/items`, read `total_cents` back, then send it as `expected_total_cents` — the order is refused rather than charged if the total has moved since. Every order records the assistant that placed it.
+
+#### Approving one purchase on the customer's phone
+
+An assistant with only `orders:read` can still buy what is in the cart, once the customer says yes. Most API and MCP clients can't run a CIBA sign-in themselves, so the store does it for them ([`lib/agentSession/orderApprovals.ts`](lib/agentSession/orderApprovals.ts)):
+
+1. `POST /orders` freezes the cart (lines, total, address and card) and, as its own Descope client, sends a CIBA request with `login_hint` set to the customer's email and the binding message `Buy 2 × Trailhead Wool Socks, Ridgeline 3L Hardshell for $512.00. Code K7P2QX`, the shape the Northbound iPhone app parses. It answers **202** with `{status: "pending_approval", approval_id, code, poll_url, expires_at, …}`, `Retry-After` and `Location`. The assistant shows the customer the code.
+2. The assistant polls `GET /approvals/{approvalId}`. **Polling is lazy:** each poll may ask Descope's token endpoint once (grant `urn:openid:params:grant-type:ciba`), only once Descope's interval has passed, and `slow_down` adds 5 seconds. The interval is claimed with one conditional `UPDATE`, so concurrent polls make one call to Descope and there is no background worker to lose on a restart. An approval nobody polls is never placed.
+3. On approval the store verifies the token's signature and issuer against Descope's keys, checks it names the customer (its `email` claim; or, without one, its `sub` against the Descope user with the customer's email, which needs `DESCOPE_PROJECT_ID` and `DESCOPE_MANAGEMENT_KEY`), drops the token, and places the frozen order. If the cart changed after the request, or the total moved, nothing is bought and the approval is `failed` with `cart_changed` or `price_changed`. Otherwise the poll returns `approved` with the order.
+
+Denied and expired requests buy nothing. A customer can have at most three approvals waiting at once. Without `CIBA_CLIENT_ID` and `CIBA_CLIENT_SECRET`, `POST /orders` answers `orders:read` with 403 `insufficient_scope` as before. An `orders:read` token can't change the cart, so this covers a cart the customer filled or that was built earlier. Browser agents still step up through the Agent Edge front door ([`stepUp.ts`](lib/agentSession/stepUp.ts)); nothing about that path changed.
 
 The storefront did not change to get this. The endpoints call the same [`lib/services`](lib/services) functions the website's own pages call, so there is one set of rules about a customer's orders, and one cart per customer rather than a hidden second one for assistants.
 
@@ -111,6 +122,9 @@ Set these in `.env.local`, and run Agent Edge in front of the store (see its [RE
 | `PUBLIC_ORIGIN` | Optional. The origin to use in the discovery documents, such as `https://northbound.camp`. Unset, requests for this site are published under the domain `poppy.json` names, whichever spelling arrived, and anything else — a preview deployment, a dev server — describes itself. |
 | `FRONT_DOOR_URL` | The front door, for step-up |
 | `STEP_UP_SECRET` | The same value as the front door's |
+| `CIBA_CLIENT_ID` / `CIBA_CLIENT_SECRET` | Optional. A Descope inbound app with CIBA enabled and push delivery, for approving API agents' purchases on the customer's phone. Unset, an agent without `orders:write` gets 403. The secret is never logged. |
+| `CIBA_DISCOVERY_URL` | Optional. That app's discovery document; defaults to `DESCOPE_DISCOVERY_URL`. |
+| `CIBA_SCOPE` / `CIBA_RESOURCE` | Optional. The scope the CIBA request asks for (default `openid`) and an RFC 8707 resource to send with it. |
 | `AGENT_CLIENTS` | Optional. Names the products behind agent client IDs, as JSON, so `/account/assistants` can show "Muse" instead of an opaque id. Anything unlisted appears as a third-party agent. |
 | `DEMO_AUTO_SIGNUP` | `true` creates an account, with a sample address and test card, the first time a new email approves an agent. For demos. |
 | `DESCOPE_INTROSPECT_CLIENT_ID` / `_SECRET` | Optional. Set both and the store checks every request against Descope, so revoking an agent takes effect immediately instead of when its token expires. Unset, it verifies the signature offline only — then keep token lifetimes short. |
