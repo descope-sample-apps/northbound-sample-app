@@ -8,7 +8,7 @@ import {
 import { calcTotals } from '@/lib/money';
 import { withWriteLock } from './writeLock';
 import {
-  NotFoundError, OutOfStockError, OwnershipError, PriceChangedError, ValidationError,
+  CartChangedError, NotFoundError, OutOfStockError, OwnershipError, PriceChangedError, ValidationError,
 } from './errors';
 
 /** Seeded history runs 10225–10240, so the first order placed is 10241. */
@@ -25,6 +25,16 @@ const PlaceOrderSchema = z.object({
   expectedTotalCents: z.number().int().nonnegative().optional(),
   /** The AI agent placing the order for the customer, if one is. */
   placedByAgent: z.string().min(1).optional(),
+  /**
+   * The exact lines the customer approved, when they approved a snapshot rather than
+   * pressing the button themselves (lib/agentSession/orderApprovals.ts). Checked inside the
+   * same transaction that charges, so the cart cannot change between the check and the
+   * charge.
+   */
+  expectedLines: z.array(z.object({
+    productId: z.number().int().positive(),
+    quantity: z.number().int().positive(),
+  })).optional(),
 });
 
 export type PlaceOrderInput = z.input<typeof PlaceOrderSchema>;
@@ -59,6 +69,10 @@ export async function placeOrder(
       .orderBy(cartItems.id);
 
     if (lines.length === 0) throw new ValidationError('Your cart is empty');
+
+    if (input.expectedLines && !sameLines(input.expectedLines, lines.map(({ item }) => item))) {
+      throw new CartChangedError();
+    }
 
     // Ownership: both references are looked up SCOPED BY customerId. Checking
     // ownership by fetching the row and then comparing would be a check someone
@@ -155,6 +169,16 @@ export async function placeOrder(
 
     return order;
   }));
+}
+
+/** Whether two baskets hold the same products in the same quantities, in any order. */
+function sameLines(
+  expected: Array<{ productId: number; quantity: number }>,
+  actual: Array<{ productId: number; quantity: number }>,
+): boolean {
+  if (expected.length !== actual.length) return false;
+  const wanted = new Map(expected.map((line) => [line.productId, line.quantity]));
+  return actual.every((line) => wanted.get(line.productId) === line.quantity);
 }
 
 export async function listOrders(

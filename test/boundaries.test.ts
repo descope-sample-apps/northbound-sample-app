@@ -276,6 +276,8 @@ describe('sub-project A contains no agent concepts', () => {
       join('app', 'poppy', 'browser-session', 'route.ts'),
       join('app', 'api', 'agent', 'v1', 'addresses', '[id]', 'route.ts'),
       join('app', 'api', 'agent', 'v1', 'addresses', 'route.ts'),
+      // A purchase waiting on the customer's phone, for an assistant with only orders:read.
+      join('app', 'api', 'agent', 'v1', 'approvals', '[approvalId]', 'route.ts'),
       join('app', 'api', 'agent', 'v1', 'cart', 'items', 'route.ts'),
       join('app', 'api', 'agent', 'v1', 'cart', 'route.ts'),
       join('app', 'api', 'agent', 'v1', 'checkout-options', 'route.ts'),

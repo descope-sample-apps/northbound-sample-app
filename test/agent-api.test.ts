@@ -608,7 +608,7 @@ describe('the documents an agent discovers this API through', () => {
     const doc = await (await GET(request('/api/agent/v1/openapi.json'))).json();
 
     expect(Object.keys(doc.paths).sort()).toEqual([
-      '/addresses', '/addresses/{id}', '/cart', '/cart/items', '/checkout-options', '/orders',
+      '/addresses', '/addresses/{id}', '/approvals/{approvalId}', '/cart', '/cart/items', '/checkout-options', '/orders',
       '/orders/{orderNumber}', '/products',
     ]);
   });

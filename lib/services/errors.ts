@@ -80,3 +80,15 @@ export class ConcurrencyError extends ServiceError {
     super('Someone else was checking out at the same moment. Please try again.');
   }
 }
+
+/**
+ * The cart no longer holds what the customer approved: a line was added, removed or had its
+ * quantity changed after an assistant asked for approval. Nothing is bought, because the
+ * customer said yes to a different basket.
+ */
+export class CartChangedError extends ServiceError {
+  readonly code = 'cart_changed';
+  constructor() {
+    super('The cart changed after the customer was asked to approve it');
+  }
+}

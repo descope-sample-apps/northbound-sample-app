@@ -223,6 +223,47 @@ export function openApiDocument(baseUrl: string, openIdConnectUrl?: string) {
             },
           },
         },
+        Approval: {
+          type: 'object',
+          description: 'A purchase the customer is asked to approve on their phone.',
+          properties: {
+            approval_id: { type: 'string' },
+            status: { type: 'string', enum: ['pending_approval', 'approved', 'denied', 'expired', 'failed'] },
+            code: {
+              type: 'string',
+              examples: ['K7P2QX'],
+              description: 'Show this to the customer. Their phone shows the same code, which is '
+                + 'how they know the request is yours.',
+            },
+            message: {
+              type: 'string',
+              examples: ['Buy 2 × Trailhead Wool Socks, Ridgeline 3L Hardshell for $512.00. Code K7P2QX'],
+              description: 'Exactly what the customer is asked to approve.',
+            },
+            items: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  product_id: { type: 'integer' },
+                  name: { type: 'string' },
+                  quantity: { type: 'integer' },
+                },
+              },
+            },
+            total: { type: 'string', examples: ['$512.00'] },
+            total_cents: { type: 'integer' },
+            expires_at: { type: 'string', format: 'date-time' },
+            poll_url: { type: 'string', format: 'uri' },
+            next_step: { type: 'string', description: 'What to do now, in a sentence.' },
+            order: { $ref: '#/components/schemas/Order', description: 'Once approved: the order placed.' },
+            error: {
+              type: 'string',
+              description: 'When failed: cart_changed, price_changed, out_of_stock, approver_mismatch or approval_invalid.',
+            },
+            error_description: { type: 'string' },
+          },
+        },
         Error: {
           type: 'object',
           properties: {
@@ -483,7 +524,14 @@ export function openApiDocument(baseUrl: string, openIdConnectUrl?: string) {
             + 'no card details and use no wallet of your own. A customer with no saved card '
             + 'is refused with a 400 carrying add_payment_method_url, a link for the customer '
             + 'to add one themselves. With no saved address, add one with addAddress. '
-            + 'This is not undoable.',
+            + 'This is not undoable. '
+            + 'WITHOUT orders:write: a token with only orders:read gets 202 instead, and the '
+            + 'customer is asked to approve this one purchase in the Northbound app on their '
+            + 'phone. Show the customer the `code` from the response — their phone shows the '
+            + 'same code — then poll `poll_url` (getApproval), waiting Retry-After seconds '
+            + 'between polls, until status is approved (the response then carries the order), '
+            + 'denied, expired or failed. The cart is frozen when you ask: change it and the '
+            + 'approval fails with cart_changed rather than buying something else.',
           security: secured(SCOPE_WRITE),
           requestBody: {
             required: false,
@@ -509,11 +557,57 @@ export function openApiDocument(baseUrl: string, openIdConnectUrl?: string) {
               description: 'The order, with everything bought.',
               content: { 'application/json': { schema: { $ref: '#/components/schemas/Order' } } },
             },
+            202: {
+              description: 'Only orders:read: the customer has been asked to approve this '
+                + 'purchase on their phone. Nothing is bought yet. Show them `code`, then poll '
+                + '`poll_url`. Retry-After says how many seconds to wait; Location is poll_url.',
+              headers: {
+                'Retry-After': { schema: { type: 'integer' }, description: 'Seconds to wait before polling.' },
+                Location: { schema: { type: 'string', format: 'uri' }, description: 'The approval to poll.' },
+              },
+              content: { 'application/json': { schema: { $ref: '#/components/schemas/Approval' } } },
+            },
             400: { description: 'The cart is empty, or no saved address or card. With no card, the body carries add_payment_method_url.' },
             401: { $ref: '#/components/responses/Unauthorized' },
-            403: { $ref: '#/components/responses/Forbidden' },
+            403: {
+              description: 'The customer has not approved orders:write for this assistant, and '
+                + 'this store cannot ask them to approve the purchase on their phone. The '
+                + 'WWW-Authenticate header names the scope to ask for.',
+              content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } },
+            },
             409: { description: 'The total changed, or something went out of stock.' },
-            503: { description: 'Another checkout held the write lock. Retry.' },
+            429: { description: 'Three purchases are already waiting for this customer to approve. Wait for an answer.' },
+            503: { description: 'Another checkout held the write lock, or the approval request could not be sent. Retry.' },
+          },
+        },
+      },
+      '/approvals/{approvalId}': {
+        get: {
+          operationId: 'getApproval',
+          summary: 'A purchase waiting for the customer to approve on their phone',
+          description: 'Poll this after placeOrder answers 202. pending_approval: keep '
+            + 'waiting, Retry-After seconds between polls, and remind the customer of the code '
+            + 'if they ask. approved: the order was placed and is in `order` — tell the '
+            + 'customer what was bought and the order number. denied: they declined; buy '
+            + 'nothing and do not ask again unless they say so. expired: they did not answer in '
+            + 'time. failed: they approved but the order could not be placed (cart_changed, '
+            + 'price_changed, out_of_stock), or the approval was not theirs; see '
+            + 'error_description. Only the assistant that asked can see it.',
+          security: secured(SCOPE_READ),
+          parameters: [
+            { name: 'approvalId', in: 'path', required: true, schema: { type: 'string' } },
+          ],
+          responses: {
+            200: {
+              description: 'The approval as it stands.',
+              headers: {
+                'Retry-After': { schema: { type: 'integer' }, description: 'While pending: seconds to wait before polling again.' },
+              },
+              content: { 'application/json': { schema: { $ref: '#/components/schemas/Approval' } } },
+            },
+            401: { $ref: '#/components/responses/Unauthorized' },
+            403: { $ref: '#/components/responses/Forbidden' },
+            404: { description: 'No such approval for this assistant and customer.' },
           },
         },
       },

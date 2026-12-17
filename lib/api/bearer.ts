@@ -103,7 +103,10 @@ export function statusFor(error: ServiceError): number {
     // client knows re-reading and retrying is the fix, not rewriting the request.
     case 'out_of_stock': return 409;
     case 'price_changed': return 409;
+    case 'cart_changed': return 409;
     case 'busy': return 503;
+    case 'approval_unavailable': return 503;
+    case 'too_many_approvals': return 429;
     default: return 400;
   }
 }
@@ -137,6 +140,17 @@ type AgentHandler<C> = (
   context: C,
 ) => Promise<Response>;
 
+type AgentOptions<C> = {
+  /**
+   * Runs instead of the 403 when the token is genuine but lacks the scope this route needs.
+   * Return a response to answer with it, or null for the usual insufficient_scope refusal.
+   *
+   * POST /orders uses it to ask the customer to approve one purchase on their phone rather
+   * than turning away an assistant that only has orders:read.
+   */
+  onInsufficientScope?: (request: Request, session: AgentSession, context: C) => Promise<Response | null>;
+};
+
 /**
  * Wraps a route handler so it only ever runs for an agent the customer approved.
  *
@@ -144,7 +158,7 @@ type AgentHandler<C> = (
  * get one), a token this store will not accept (401 invalid_token), and a real token that
  * was never approved for this (403 insufficient_scope, naming the scope to ask for).
  */
-export function withAgent<C = unknown>(need: Need, handler: AgentHandler<C>) {
+export function withAgent<C = unknown>(need: Need, handler: AgentHandler<C>, options: AgentOptions<C> = {}) {
   return (request: Request, context: C): Promise<Response> => withProtocolLog(request, async () => {
     // Bearer OR DPoP. Which one an agent must use is the authorization server's call and
     // not this store's: Descope advertises DPoP, so a Poppy agent binds its token to a key
@@ -202,6 +216,15 @@ export function withAgent<C = unknown>(need: Need, handler: AgentHandler<C>) {
     }
 
     if (!allows(session.scopes, need)) {
+      if (options.onInsufficientScope && allows(session.scopes, 'read')) {
+        try {
+          const answered = await options.onInsufficientScope(request, session, context);
+          if (answered) return answered;
+        } catch (error) {
+          if (error instanceof ServiceError) return serviceErrorResponse(error);
+          throw error;
+        }
+      }
       return challenge(
         request,
         403,

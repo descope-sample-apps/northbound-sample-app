@@ -43,15 +43,19 @@ Everything below goes through the Northbound Agent API listed in poppy.json
 \`GET /products?q=<words>\` (listProducts). Note each product's \`slug\` and price, and
 confirm the product, size and quantity with the customer.
 
-## 2. Sign the customer in for orders:write
+## 2. Sign the customer in
 
-Building the cart and placing the order need the \`orders:write\` scope. Without a token,
-those calls answer 401 with \`scope="orders:write"\` in the challenge: treat that as
-"sign the customer in for orders:write", not as a dead end.
+Building the cart and placing the order need a signed-in customer. Without a token, those
+calls answer 401 with \`scope="orders:write"\` in the challenge: treat that as "sign the
+customer in", not as a dead end.
 
 Use Poppy sign-in (Direct Sign-In, or Device Sign-In) with the issuer in poppy.json, and
 request \`orders:write\`. The customer approves it themselves. \`orders:write\` also lets
 you read the cart and orders, so \`orders:read\` is not needed for buying.
+
+If you hold a token with only \`orders:read\`, you can't change the cart, but you can
+still place an order for what is already in it: \`POST /orders\` then asks the customer
+to approve that one purchase on their phone (step 5).
 
 ## 3. Check where it will ship and what it will charge
 
@@ -92,12 +96,27 @@ any address you added in step 3, which is not the default unless it was the firs
 - **409** (\`price_changed\` or \`out_of_stock\`): nothing was charged. Read the cart
   again, tell the customer what changed, and confirm the new total before retrying.
 - **400** about a saved payment method: send the customer to add a card (step 3).
-- **403 insufficient_scope**: the sign-in did not grant \`orders:write\`; sign in again
-  for it.
+- **202 \`pending_approval\`** (your token has \`orders:read\` but not \`orders:write\`):
+  nothing is bought yet. Northbound has sent the purchase to the Northbound app on the
+  customer's phone, as "Buy <items> for <total>. Code K7P2QX". Tell the customer to approve
+  it there and show them the \`code\` from the response, so they can check it matches. Then
+  poll \`GET\` on \`poll_url\` (getApproval), waiting the \`Retry-After\` seconds between
+  polls, until \`status\` changes:
+  - \`approved\`: the order is placed and is in \`order\`. Go to step 6.
+  - \`denied\`: the customer said no. Buy nothing and don't ask again unless they say so.
+  - \`expired\`: they didn't answer in time. Ask them before trying again.
+  - \`failed\`: they approved, but the order couldn't be placed (\`cart_changed\`,
+    \`price_changed\`, \`out_of_stock\`). Nothing was charged; tell them why.
+
+  Don't change the cart while waiting: the approval is for the cart as it was, and a
+  changed cart fails it with \`cart_changed\` rather than buying something else.
+- **403 insufficient_scope**: the sign-in did not grant \`orders:write\` and Northbound
+  can't ask the customer on their phone; sign in again for \`orders:write\`.
 
 ## 6. Report back
 
-Give the customer the order number from the response and its link. \`GET /orders\`
+Give the customer the order number from the response (or from the approved approval's
+\`order\`) and its link. \`GET /orders\`
 (listOrders) and \`GET /orders/{orderNumber}\` (getOrder) track it afterwards.
 `;
 
