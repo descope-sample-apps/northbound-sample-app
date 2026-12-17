@@ -6,7 +6,8 @@ import { NextResponse } from 'next/server';
 // Constants and URL arithmetic only. This document stays a published file, not an entry
 // point: lib/api/resource.ts imports no database and no token verifier, so advertising
 // the API does not pull the agent code in behind it.
-import { API_BASE_PATH, organizationDomain, publicOrigin } from '@/lib/api/resource';
+import { organizationDomain, publicOrigin } from '@/lib/api/resource';
+import { mcpResource } from '@/lib/api/resource';
 
 // The issuer is read per request, not baked in at build time.
 export const dynamic = 'force-dynamic';
@@ -93,11 +94,18 @@ export async function GET(request: Request) {
     // ABSOLUTE, NOT A PATH. Agents resolve this URL and check it is on the site they
     // opened; a relative URL is rejected outright rather than resolved against the
     // document, so it has to carry the scheme and host it was served on.
+    //
+    // MCP ONLY. The MCP server (lib/agentSession/mcp/server.ts) is the way in for agents:
+    // the catalog, the customer's orders, and checkout as UCP's checkout capability, with
+    // the customer approving purchases on their phone when the agent may not buy alone.
+    // The REST API at /api/agent/v1 still answers, but is no longer advertised, so an agent
+    // reading this document has one surface to use. Poppy 1.0 §7: the agent asks for a
+    // token whose `resource` is exactly this URL.
     apis: [
       {
-        type: 'openapi',
-        url: `${publicOrigin(request)}${API_BASE_PATH}/openapi.json`,
-        description: 'Browse the catalog, build the cart, and place and track orders',
+        type: 'mcp',
+        url: mcpResource(request),
+        description: 'Search the catalog, check out with UCP (paid with the customer\'s saved card), and track orders',
       },
     ],
   });

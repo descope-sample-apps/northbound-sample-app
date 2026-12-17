@@ -102,6 +102,23 @@ const AGENT_METADATA_ROUTE = join(
  * named places. It is the opposite of the agent API in what it accepts — the customer's own
  * session only, never a token that names an actor — and nothing advertises it to agents.
  */
+/**
+ * THE MCP SERVER, and the UCP and OAuth documents that describe it. Agent code by content,
+ * like the agent API: Muse and other agents reach Northbound through it, with checkout as
+ * UCP's checkout capability. Its discovery documents sit at well-known paths, which is why
+ * they are named here rather than living under app/api.
+ */
+const UCP_DIRS = [
+  join('app', 'api', 'ucp'),
+  join('app', '.well-known', 'ucp'),
+  join('app', '.well-known', 'oauth-protected-resource', 'api', 'ucp'),
+  join('app', 'ucp'),
+];
+
+function inUcp(file: string): boolean {
+  return UCP_DIRS.some((dir) => file.startsWith(dir));
+}
+
 const APP_API_DIRS = [join('app', 'api', 'app'), join('lib', 'appSession'), join('lib', 'api', 'appBearer.ts')];
 
 function inAppApi(file: string): boolean {
@@ -187,6 +204,7 @@ describe('the Agent Edge graft stays contained', () => {
       // may speak about tokens or scopes at all.
       .filter((file) => !inAgentApi(file))
       .filter((file) => !inBrowserSession(file))
+      .filter((file) => !inUcp(file))
       .filter((file) => /@\/lib\/agentSession\//.test(readFileSync(file, 'utf8')))
       .sort();
     expect(users).toEqual(AGENT_AWARE_FILES);
@@ -211,6 +229,7 @@ describe('sub-project A contains no agent concepts', () => {
       if (inAppApi(file)) continue;
       if (inBrowserSession(file)) continue;
       if (inTaskCoverage(file)) continue;
+      if (inUcp(file)) continue;
 
       const code = stripComments(readFileSync(file, 'utf8'));
       const matches = code.match(
@@ -229,11 +248,11 @@ describe('sub-project A contains no agent concepts', () => {
   it('adds no routes to the storefront, and nothing under /api outside the agent API', () => {
     const routes = sourceFiles('app').filter((f) => /route\.tsx?$/.test(f)).sort();
     const storefront = routes.filter((f) =>
-      !inAgentApi(f) && !inAppApi(f) && !inBrowserSession(f) && !inTaskCoverage(f)
+      !inAgentApi(f) && !inAppApi(f) && !inBrowserSession(f) && !inTaskCoverage(f) && !inUcp(f)
       && f !== AGENT_METADATA_ROUTE);
 
     expect(storefront).toEqual([POPPY_ROUTE, LEGACY_ROUTE].sort());
-    expect(sourceFiles(join('app', 'api')).filter((f) => !inAgentApi(f) && !inAppApi(f))).toEqual([]);
+    expect(sourceFiles(join('app', 'api')).filter((f) => !inAgentApi(f) && !inAppApi(f) && !inUcp(f))).toEqual([]);
   });
 
   // The app's endpoints, named one by one for the same reason the agent's are.
@@ -264,11 +283,17 @@ describe('sub-project A contains no agent concepts', () => {
   it('exposes exactly the agent endpoints it means to', () => {
     const routes = sourceFiles('app')
       .filter((f) => /route\.tsx?$/.test(f))
-      .filter((f) => inAgentApi(f) || inBrowserSession(f) || f === AGENT_METADATA_ROUTE)
+      .filter((f) => inAgentApi(f) || inBrowserSession(f) || inUcp(f) || f === AGENT_METADATA_ROUTE)
       .sort();
 
     expect(routes).toEqual([
       AGENT_METADATA_ROUTE,
+      // The MCP server, its own protected resource metadata (Poppy 1.0 §7), the UCP business
+      // profile, and the document defining Northbound's saved-card payment handler.
+      join('app', 'api', 'ucp', 'mcp', 'route.ts'),
+      join('app', '.well-known', 'oauth-protected-resource', 'api', 'ucp', 'mcp', 'route.ts'),
+      join('app', '.well-known', 'ucp', 'route.ts'),
+      join('app', 'ucp', 'payment-handlers', 'saved-card', 'route.ts'),
       // Poppy section 6. Two handlers, not three: the endpoint itself serves step 1 on
       // GET and step 3 on POST, and /authorize is step 2 — the only one of the three an
       // assistant makes itself, and the only one that ever sees an access token.

@@ -54,7 +54,8 @@ describe('task coverage', () => {
     expect(text).toMatch(/charges the card saved on the customer's\s+Northbound account/);
     expect(text).toMatch(/need no wallet/);
     expect(text).toContain('orders:write');
-    expect(text).toContain('expected_total_cents');
+    expect(text).toContain('complete_checkout');
+    expect(text).toContain('/api/ucp/mcp');
   });
 
   it('excludes cards and removing addresses, with the website pages, but not adding addresses', async () => {

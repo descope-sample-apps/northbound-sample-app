@@ -4,6 +4,7 @@ import { db } from '@/db/client';
 import { addresses, customers, orderApprovals, paymentMethods, type Customer, type OrderApproval } from '@/db/schema';
 import { formatCents } from '@/lib/money';
 import { getCart } from '@/lib/services/cart';
+import { quoteLines } from '@/lib/services/quote';
 import { placeOrder } from '@/lib/services/orders';
 import {
   NotFoundError, OutOfStockError, OwnershipError, PriceChangedError, ServiceError, ValidationError,
@@ -92,6 +93,11 @@ export async function requestApproval(input: {
   addressId: number;
   paymentMethodId: number;
   expectedTotalCents?: number;
+  /**
+   * Buy these lines rather than the cart (a UCP checkout). The cart is then neither read
+   * nor touched, now or when the order is placed.
+   */
+  lines?: Array<{ productId: number; quantity: number }>;
 }): Promise<OrderApproval> {
   const config = cibaConfig();
   if (!config) throw new ApprovalUnavailableError();
@@ -104,7 +110,10 @@ export async function requestApproval(input: {
     .where(and(eq(paymentMethods.id, input.paymentMethodId), eq(paymentMethods.customerId, customer.id))).limit(1);
   if (!payment) throw new OwnershipError('Payment method');
 
-  const cart = await getCart({ customerId: customer.id });
+  const cart = input.lines ? await quoteLines(input.lines) : await getCart({ customerId: customer.id });
+  if (input.lines && cart.items.length !== input.lines.length) {
+    throw new ValidationError('A product in this order no longer exists');
+  }
   if (cart.items.length === 0) throw new ValidationError('Your cart is empty');
   for (const line of cart.items) {
     if (!line.isActive) throw new ValidationError(`${line.name} is no longer available`);
@@ -150,6 +159,7 @@ export async function requestApproval(input: {
     customerId: customer.id,
     agentId: input.agent,
     status: 'pending',
+    source: input.lines ? 'lines' : 'cart',
     authReqId: started.authReqId,
     code,
     bindingMessage: message,
@@ -282,7 +292,9 @@ async function place(approval: OrderApproval, claims: Record<string, unknown>): 
       addressId: approval.addressId,
       paymentMethodId: approval.paymentMethodId,
       expectedTotalCents: approval.totalCents,
-      expectedLines: lines.map(({ productId, quantity }) => ({ productId, quantity })),
+      ...(approval.source === 'lines'
+        ? { lines: lines.map(({ productId, quantity }) => ({ productId, quantity })) }
+        : { expectedLines: lines.map(({ productId, quantity }) => ({ productId, quantity })) }),
       placedByAgent: approval.agentId,
     });
     await finish(approval.id, 'placing', { status: 'approved', decidedAt: new Date(), orderNumber: order.orderNumber });

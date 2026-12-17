@@ -26,7 +26,7 @@ export const BUY_SKILL_PATH = 'skills/buy-from-northbound/SKILL.md';
  */
 export const BUY_SKILL = `---
 name: buy-from-northbound
-description: Buy products from Northbound for the customer through the Northbound Agent API, paid with the card saved on their Northbound account. Use for any purchase, order, or checkout at Northbound.
+description: Buy products from Northbound for the customer through the Northbound MCP server, with a UCP checkout paid with the card saved on their Northbound account. Use for any purchase, order, or checkout at Northbound.
 ---
 
 # Buying from Northbound
@@ -35,89 +35,79 @@ Northbound takes the payment itself. It charges the card saved on the customer's
 Northbound account, at the address saved there. You never handle card details, and you
 need no wallet or payment method of your own. Do not ask the customer to connect one.
 
-Everything below goes through the Northbound Agent API listed in poppy.json
-(\`/api/agent/v1/openapi.json\`). Do not buy through the website's checkout.
+Everything below goes through the Northbound MCP server listed in poppy.json
+(\`/api/ucp/mcp\`). Checkout is UCP's checkout capability (\`dev.ucp.shopping.checkout\`).
+Do not buy through the website's checkout.
 
 ## 1. Find the product (no sign-in needed)
 
-\`GET /products?q=<words>\` (listProducts). Note each product's \`slug\` and price, and
-confirm the product, size and quantity with the customer.
+\`search_products\` with words from the product name. Note each product's \`slug\` and
+price, and confirm the product, size and quantity with the customer.
 
 ## 2. Sign the customer in
 
-Building the cart and placing the order need a signed-in customer. Without a token, those
-calls answer 401 with \`scope="orders:write"\` in the challenge: treat that as "sign the
-customer in", not as a dead end.
+The checkout tools need a signed-in customer. Without a token they answer HTTP 401 with a
+\`resource_metadata\` challenge: sign the customer in with Poppy sign-in, requesting a
+token whose \`resource\` is the MCP server's URL from poppy.json.
 
-Use Poppy sign-in (Direct Sign-In, or Device Sign-In) with the issuer in poppy.json, and
-request \`orders:write\`. The customer approves it themselves. \`orders:write\` also lets
-you read the cart and orders, so \`orders:read\` is not needed for buying.
+Request \`orders:write\` if you want to place orders on your own. \`orders:read\` is
+enough to buy too: the customer then approves each purchase on their phone (step 5).
 
-If you hold a token with only \`orders:read\`, you can't change the cart, but you can
-still place an order for what is already in it: \`POST /orders\` then asks the customer
-to approve that one purchase on their phone (step 5).
+## 3. Create the checkout
 
-## 3. Check where it will ship and what it will charge
+\`create_checkout\` with \`{"line_items": [{"item": {"id": "<slug>"}, "quantity": 1}]}\`.
+A checkout is its own basket: it does not use or change the customer's website cart.
 
-\`GET /checkout-options\` (listCheckoutOptions) lists the saved addresses and cards.
+Read the result:
 
-- **No address, or the customer wants it shipped somewhere else:** ask them for the
-  address and save it with \`POST /addresses\` (addAddress), then pass the \`id\` it
-  returns as \`address_id\` to \`POST /orders\`. Only a customer's *first* address becomes
-  their default, so an order that sends no \`address_id\` after you add a second one ships
-  to the old address. Send \`is_default: true\` when adding it to make it the default
-  from then on. To ship somewhere new, always add an address rather than editing one:
-  \`PATCH /addresses/{id}\` (updateAddress) refuses to change an address that past
-  orders used, since orders show it. PATCH with only \`is_default: true\` makes an
-  existing address the default.
-- **No saved card:** give the customer \`add_payment_method_url\` from the response and
-  ask them to add a card there themselves, then continue. Never ask for card details:
-  no endpoint accepts them, and you must not collect them.
+- \`totals\` are in cents: \`subtotal\`, \`fulfillment\` (shipping), \`tax\`, \`total\`.
+- \`payment.instruments\` are the customer's saved cards (brand and last digits only); the
+  \`selected\` one is charged. To use another, pass its \`id\` in
+  \`payment.instruments\` with \`update_checkout\`.
+- \`camp.northbound.shipping\` is the address it ships to, and \`available\` lists the
+  others. To ship elsewhere, pass \`{"address_id": ...}\` there. To ship somewhere new, add
+  it first with \`add_shipping_address\` (needs \`orders:write\`).
+- \`status\` and \`messages\` say what to do next:
+  - \`ready_for_complete\`: go to step 4.
+  - \`incomplete\`: fix what the error messages name (an unknown slug, something out of
+    stock) with \`update_checkout\`, which replaces the whole checkout.
+  - \`requires_escalation\`: the customer has no saved card or address. Give them
+    \`continue_url\` to add one themselves, then \`get_checkout\` again. Never ask for
+    card details: no tool accepts them, and you must not collect them.
 
-## 4. Build the cart
+## 4. Confirm, then complete
 
-The cart is the customer's own cart, the same one they see on the website, and an order
-buys everything in it. So first \`GET /cart\` (getCart) and, if it already holds other
-items, ask the customer whether to keep them.
+Tell the customer the items, the shipping address, the card (brand and last digits) and the
+\`total\`, and get their explicit go-ahead. An order cannot be undone.
 
-Then \`POST /cart/items\` (setCartItem) with \`{"slug": ..., "quantity": ...}\` for each
-item. It sets the quantity rather than adding to it, and \`quantity: 0\` removes a line.
-It answers with the whole cart.
+Then \`complete_checkout\` with the checkout \`id\` and \`meta["idempotency-key"]\` set
+to a fresh UUID (reuse it only to retry the same attempt).
 
-## 5. Confirm, then place the order
+- \`completed\`: the order is placed; it is in \`order\`. Go to step 6.
+- A \`price_changed\` error: nothing was charged. Tell the customer the new total, confirm
+  it, and call \`complete_checkout\` again.
 
-Tell the customer the items, the shipping address, the card (brand and last four) and
-\`total_cents\` from the cart, and get their explicit go-ahead. An order cannot be undone.
+## 5. If the customer approves on their phone
 
-Then \`POST /orders\` (placeOrder) with \`{"expected_total_cents": <total_cents>}\`. Add
-\`address_id\` or \`payment_method_id\` to use something other than the defaults — including
-any address you added in step 3, which is not the default unless it was the first one.
+With only \`orders:read\`, \`complete_checkout\` returns \`complete_in_progress\`.
+Nothing is bought yet: Northbound has sent "Buy <items> for <total>. Code K7P2QX" to the
+Northbound app on the customer's phone. Tell them to approve it there and show them the code
+from \`camp.northbound.approval.code\` (also in the message), so they can check it matches.
 
-- **409** (\`price_changed\` or \`out_of_stock\`): nothing was charged. Read the cart
-  again, tell the customer what changed, and confirm the new total before retrying.
-- **400** about a saved payment method: send the customer to add a card (step 3).
-- **202 \`pending_approval\`** (your token has \`orders:read\` but not \`orders:write\`):
-  nothing is bought yet. Northbound has sent the purchase to the Northbound app on the
-  customer's phone, as "Buy <items> for <total>. Code K7P2QX". Tell the customer to approve
-  it there and show them the \`code\` from the response, so they can check it matches. Then
-  poll \`GET\` on \`poll_url\` (getApproval), waiting the \`Retry-After\` seconds between
-  polls, until \`status\` changes:
-  - \`approved\`: the order is placed and is in \`order\`. Go to step 6.
-  - \`denied\`: the customer said no. Buy nothing and don't ask again unless they say so.
-  - \`expired\`: they didn't answer in time. Ask them before trying again.
-  - \`failed\`: they approved, but the order couldn't be placed (\`cart_changed\`,
-    \`price_changed\`, \`out_of_stock\`). Nothing was charged; tell them why.
+Then call \`get_checkout\` every \`retry_after_seconds\` until the status changes:
 
-  Don't change the cart while waiting: the approval is for the cart as it was, and a
-  changed cart fails it with \`cart_changed\` rather than buying something else.
-- **403 insufficient_scope**: the sign-in did not grant \`orders:write\` and Northbound
-  can't ask the customer on their phone; sign in again for \`orders:write\`.
+- \`completed\`: approved, and the order is in \`order\`.
+- \`canceled\`: nothing was bought. The message says why: \`buyer_declined\` (don't ask
+  again unless they tell you to), \`approval_expired\` (ask before trying again), or the
+  order could not be placed (\`out_of_stock\`, \`price_changed\`).
+
+If \`complete_checkout\` answers HTTP 403 \`insufficient_scope\` instead, Northbound can't
+ask the customer on their phone: sign in again for \`orders:write\`.
 
 ## 6. Report back
 
-Give the customer the order number from the response (or from the approved approval's
-\`order\`) and its link. \`GET /orders\`
-(listOrders) and \`GET /orders/{orderNumber}\` (getOrder) track it afterwards.
+Give the customer the order number and its link, \`order.permalink_url\`.
+\`list_orders\` and \`get_order\` track it afterwards.
 `;
 
 /** sha256:<64 lowercase hex> of the skill's UTF-8 bytes, as 9.4 requires. */
@@ -135,7 +125,7 @@ export function tasksResponse(origin: string) {
     // Removing an address, and anything to do with a saved card, are refused to assistants
     // on the website and absent from the API (lib/agentSession/accountChanges.ts), so they
     // are tasks Northbound chose not to offer through this protocol, which is what 9.1
-    // lists. Adding and changing an address IS offered, through the Agent API.
+    // lists. Adding an address IS offered, through the MCP server.
     excluded_tasks: [
       {
         task: 'Add, change or remove a saved payment card',
@@ -150,7 +140,7 @@ export function tasksResponse(origin: string) {
         task: 'Remove a saved address',
         alternative: {
           instructions: 'Only the customer can remove one, on the Northbound website. '
-            + 'Adding and changing addresses is in the Agent API.',
+            + 'Adding one is the MCP server\'s add_shipping_address tool.',
           references: [{ type: 'web', url: `${origin}/account/addresses` }],
         },
       },
@@ -161,8 +151,8 @@ export function tasksResponse(origin: string) {
         {
           name: 'buy-from-northbound',
           description:
-            'Buy products from Northbound for the customer through the Agent API, '
-            + 'paid with the card saved on their Northbound account.',
+            'Buy products from Northbound for the customer through the MCP server, with a UCP '
+            + 'checkout paid with the card saved on their Northbound account.',
           type: 'skill-md',
           url: BUY_SKILL_PATH,
           digest: skillDigest(BUY_SKILL),

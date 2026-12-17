@@ -52,6 +52,7 @@ function challenge(
   description: string,
   scope?: string,
   schemes: Array<'Bearer' | 'DPoP'> = ['Bearer'],
+  metadataUrl: string = resourceMetadataUrl(request),
 ): Response {
   const one = (scheme: 'Bearer' | 'DPoP') => [
     error ? `error=${quote(error)}` : undefined,
@@ -61,7 +62,7 @@ function challenge(
     // proof with, so a client whose key is of the wrong kind learns it from the refusal
     // rather than from a second attempt that fails the same way.
     scheme === 'DPoP' ? `algs=${quote(DPOP_ALGS.join(' '))}` : undefined,
-    `resource_metadata=${quote(resourceMetadataUrl(request))}`,
+    `resource_metadata=${quote(metadataUrl)}`,
   ].filter(Boolean).join(', ');
 
   return Response.json(
@@ -158,62 +159,108 @@ type AgentOptions<C> = {
  * get one), a token this store will not accept (401 invalid_token), and a real token that
  * was never approved for this (403 insufficient_scope, naming the scope to ask for).
  */
-export function withAgent<C = unknown>(need: Need, handler: AgentHandler<C>, options: AgentOptions<C> = {}) {
-  return (request: Request, context: C): Promise<Response> => withProtocolLog(request, async () => {
-    // Bearer OR DPoP. Which one an agent must use is the authorization server's call and
-    // not this store's: Descope advertises DPoP, so a Poppy agent binds its token to a key
-    // it holds and RFC 9449 section 7.1 then requires the DPoP scheme. Reading only Bearer
-    // here is what made a correctly signed-in agent look like one that sent no token at
-    // all — and told it so, which is not a refusal anyone can act on.
-    const presented = presentedToken(request);
-    const scope = need === 'write' ? SCOPE_WRITE : SCOPE_READ;
-    if (!presented) {
-      // Poppy 1.0 §7. Naming the scope is what makes this a sign-in prompt rather than a
-      // dead end: the agent handles it as insufficient_scope and signs the customer in for
-      // exactly this. Both schemes are offered because this API accepts both, and Bearer
-      // goes first for clients that read only the first challenge.
-      return challenge(
+/**
+ * Who is calling, or the refusal to send instead: the token checks withAgent runs, for a
+ * caller that has to read the request before it knows what it needs (the MCP server, which
+ * learns which tool is being called only from the JSON-RPC body).
+ *
+ * `audience` and `metadataUrl` are for a resource other than the site: the MCP server
+ * accepts only tokens for its own URL, and its challenges point to its own metadata.
+ */
+export async function authenticateAgent(
+  request: Request,
+  need: Need,
+  options: { audience?: string; metadataUrl?: string } = {},
+): Promise<
+  | { session: AgentSession; scheme: 'Bearer' | 'DPoP'; response?: undefined }
+  | { session?: undefined; response: Response }
+> {
+  const metadataUrl = options.metadataUrl ?? resourceMetadataUrl(request);
+  // Bearer OR DPoP. Which one an agent must use is the authorization server's call and
+  // not this store's: Descope advertises DPoP, so a Poppy agent binds its token to a key
+  // it holds and RFC 9449 section 7.1 then requires the DPoP scheme. Reading only Bearer
+  // here is what made a correctly signed-in agent look like one that sent no token at
+  // all — and told it so, which is not a refusal anyone can act on.
+  const presented = presentedToken(request);
+  const scope = need === 'write' ? SCOPE_WRITE : SCOPE_READ;
+  if (!presented) {
+    // Poppy 1.0 §7. Naming the scope is what makes this a sign-in prompt rather than a
+    // dead end: the agent handles it as insufficient_scope and signs the customer in for
+    // exactly this. Both schemes are offered because this API accepts both, and Bearer
+    // goes first for clients that read only the first challenge.
+    return {
+      response: challenge(
         request,
         401,
         undefined,
         `This endpoint needs an access token the customer approved for their assistant, with ${scope}.`,
         scope,
         ['Bearer', 'DPoP'],
-      );
-    }
+        metadataUrl,
+      ),
+    };
+  }
 
-    const { session, reason } = await inspectAgentToken(presented.token);
-    if (!session) {
-      // The reason is always on the log; whether the agent hears it is refusedBecause's
-      // decision, and it says no unless this deployment asked otherwise.
-      return challenge(
-        request,
-        401,
-        'invalid_token',
-        refusedBecause(reason),
-        undefined,
-        [scheme(presented.scheme)],
-      );
-    }
+  const { session, reason } = await inspectAgentToken(
+    presented.token,
+    options.audience ? { audience: options.audience } : {},
+  );
+  if (!session) {
+    // The reason is always on the log; whether the agent hears it is refusedBecause's
+    // decision, and it says no unless this deployment asked otherwise.
+    return {
+      response: challenge(request, 401, 'invalid_token', refusedBecause(reason), undefined, [scheme(presented.scheme)], metadataUrl),
+    };
+  }
 
-    // The token is genuine. Whether THIS caller is the one it was issued to is a separate
-    // question, and only a token bound to a key can answer it.
-    const bound = await checkTokenBinding({
-      request,
-      presented,
-      jkt: session.jkt,
-      url: requestTarget(request),
-    });
-    if (!bound.ok) {
-      return challenge(
-        request,
-        401,
-        'invalid_dpop_proof',
-        proofRefusal(bound.reason),
-        undefined,
-        ['DPoP'],
-      );
-    }
+  // The token is genuine. Whether THIS caller is the one it was issued to is a separate
+  // question, and only a token bound to a key can answer it.
+  const bound = await checkTokenBinding({
+    request,
+    presented,
+    jkt: session.jkt,
+    url: requestTarget(request),
+  });
+  if (!bound.ok) {
+    return {
+      response: challenge(request, 401, 'invalid_dpop_proof', proofRefusal(bound.reason), undefined, ['DPoP'], metadataUrl),
+    };
+  }
+
+  return { session, scheme: scheme(presented.scheme) };
+}
+
+/** The 403 for a genuine token without the scope this needs, naming the scope to ask for. */
+export function insufficientScope(
+  request: Request,
+  need: Need,
+  presentedScheme: 'Bearer' | 'DPoP',
+  metadataUrl?: string,
+): Response {
+  const scope = need === 'write' ? SCOPE_WRITE : SCOPE_READ;
+  return challenge(
+    request,
+    403,
+    'insufficient_scope',
+    `The customer has not approved ${scope} for this assistant.`,
+    scope,
+    [presentedScheme],
+    metadataUrl ?? resourceMetadataUrl(request),
+  );
+}
+
+/**
+ * Wraps a route handler so it only ever runs for an agent the customer approved.
+ *
+ * Three refusals, each saying a different thing: no token at all (401, here is where to
+ * get one), a token this store will not accept (401 invalid_token), and a real token that
+ * was never approved for this (403 insufficient_scope, naming the scope to ask for).
+ */
+export function withAgent<C = unknown>(need: Need, handler: AgentHandler<C>, options: AgentOptions<C> = {}) {
+  return (request: Request, context: C): Promise<Response> => withProtocolLog(request, async () => {
+    const auth = await authenticateAgent(request, need);
+    if (auth.response) return auth.response;
+    const { session } = auth;
 
     if (!allows(session.scopes, need)) {
       if (options.onInsufficientScope && allows(session.scopes, 'read')) {
@@ -225,14 +272,7 @@ export function withAgent<C = unknown>(need: Need, handler: AgentHandler<C>, opt
           throw error;
         }
       }
-      return challenge(
-        request,
-        403,
-        'insufficient_scope',
-        `The customer has not approved ${scope} for this assistant.`,
-        scope,
-        [scheme(presented.scheme)],
-      );
+      return insufficientScope(request, need, auth.scheme);
     }
 
     try {
