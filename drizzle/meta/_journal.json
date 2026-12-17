@@ -43,6 +43,13 @@
       "when": 1797466558153,
       "tag": "0005_tranquil_supernaut",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1797468086964,
+      "tag": "0006_gray_boomer",
+      "breakpoints": true
     }
   ]
 }

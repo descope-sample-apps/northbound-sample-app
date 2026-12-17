@@ -145,3 +145,20 @@ export function siteResource(request: Request): string {
 export function resourceMetadataUrl(request: Request): string {
   return `${publicOrigin(request)}/.well-known/oauth-protected-resource`;
 }
+
+/** The MCP server's path (lib/agentSession/mcp/server.ts). */
+export const MCP_PATH = '/api/ucp/mcp';
+
+/**
+ * The resource the MCP server's tokens are for: its own URL, which Poppy 1.0 §7 has an agent
+ * request a token for, unless MCP_RESOURCE says otherwise. Here rather than beside the
+ * server so poppy.json and the UCP profile can name it without importing the server.
+ */
+export function mcpResource(request: Request): string {
+  return process.env.MCP_RESOURCE || `${publicOrigin(request)}${MCP_PATH}`;
+}
+
+/** The MCP server's protected resource metadata, at the path RFC 9728 §3.1 derives from its URL. */
+export function mcpMetadataUrl(request: Request): string {
+  return `${publicOrigin(request)}/.well-known/oauth-protected-resource${MCP_PATH}`;
+}

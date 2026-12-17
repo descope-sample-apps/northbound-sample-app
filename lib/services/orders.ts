@@ -1,9 +1,9 @@
-import { and, desc, eq, gte, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@/db/client';
 import {
   addresses, carts, cartItems, orders, orderItems, paymentMethods, products,
-  type Address, type Order, type OrderItem, type PaymentMethod,
+  type Address, type Order, type OrderItem, type PaymentMethod, type Product,
 } from '@/db/schema';
 import { calcTotals } from '@/lib/money';
 import { withWriteLock } from './writeLock';
@@ -35,6 +35,15 @@ const PlaceOrderSchema = z.object({
     productId: z.number().int().positive(),
     quantity: z.number().int().positive(),
   })).optional(),
+  /**
+   * Buy exactly these lines instead of the cart, and leave the cart alone. A UCP checkout
+   * carries its own items (lib/agentSession/ucp), so completing one must neither buy what
+   * else is in the customer's cart nor empty it.
+   */
+  lines: z.array(z.object({
+    productId: z.number().int().positive(),
+    quantity: z.number().int().positive(),
+  })).min(1).optional(),
 });
 
 export type PlaceOrderInput = z.input<typeof PlaceOrderSchema>;
@@ -57,21 +66,42 @@ export async function placeOrder(
   // unrelated checkouts contend for the lock even when they share no row, and a
   // contended transaction cannot be retried. See lib/services/writeLock.ts.
   return withWriteLock(() => db.transaction(async (tx) => {
-    const [cart] = await tx.select().from(carts)
-      .where(eq(carts.customerId, customerId)).limit(1);
-    if (!cart) throw new ValidationError('Your cart is empty');
+    let cartId: number | null = null;
+    let lines: Array<{ quantity: number; product: Product }>;
 
-    const lines = await tx
-      .select({ item: cartItems, product: products })
-      .from(cartItems)
-      .innerJoin(products, eq(cartItems.productId, products.id))
-      .where(eq(cartItems.cartId, cart.id))
-      .orderBy(cartItems.id);
+    if (input.lines) {
+      if (new Set(input.lines.map((line) => line.productId)).size !== input.lines.length) {
+        throw new ValidationError('Each product may appear only once');
+      }
+      const found = await tx.select().from(products)
+        .where(inArray(products.id, input.lines.map((line) => line.productId)));
+      lines = input.lines.map((line) => {
+        const product = found.find((p) => p.id === line.productId);
+        if (!product) throw new ValidationError('A product in this order no longer exists');
+        return { quantity: line.quantity, product };
+      });
+    } else {
+      const [cart] = await tx.select().from(carts)
+        .where(eq(carts.customerId, customerId)).limit(1);
+      if (!cart) throw new ValidationError('Your cart is empty');
+      cartId = cart.id;
 
-    if (lines.length === 0) throw new ValidationError('Your cart is empty');
+      const rows = await tx
+        .select({ item: cartItems, product: products })
+        .from(cartItems)
+        .innerJoin(products, eq(cartItems.productId, products.id))
+        .where(eq(cartItems.cartId, cart.id))
+        .orderBy(cartItems.id);
+      lines = rows.map(({ item, product }) => ({ quantity: item.quantity, product }));
 
-    if (input.expectedLines && !sameLines(input.expectedLines, lines.map(({ item }) => item))) {
-      throw new CartChangedError();
+      if (lines.length === 0) throw new ValidationError('Your cart is empty');
+
+      if (input.expectedLines && !sameLines(
+        input.expectedLines,
+        lines.map(({ quantity, product }) => ({ productId: product.id, quantity })),
+      )) {
+        throw new CartChangedError();
+      }
     }
 
     // Ownership: both references are looked up SCOPED BY customerId. Checking
@@ -93,17 +123,17 @@ export async function placeOrder(
     // Re-validate every line against CURRENT catalog state. A product can go
     // inactive or sell out between being added and this checkout, and the
     // customer deserves to be told which one rather than shown a 500.
-    for (const { item, product } of lines) {
+    for (const { quantity, product } of lines) {
       if (!product.isActive) {
         throw new ValidationError(`${product.name} is no longer available`);
       }
-      if (item.quantity > product.stockQty) {
+      if (quantity > product.stockQty) {
         throw new OutOfStockError(product.name, product.stockQty);
       }
     }
 
     const subtotalCents = lines.reduce(
-      (sum, { item, product }) => sum + product.priceCents * item.quantity,
+      (sum, { quantity, product }) => sum + product.priceCents * quantity,
       0,
     );
     const totals = calcTotals(subtotalCents);
@@ -115,16 +145,16 @@ export async function placeOrder(
       throw new PriceChangedError(input.expectedTotalCents, totals.totalCents);
     }
 
-    for (const { item, product } of lines) {
+    for (const { quantity, product } of lines) {
       // Relative UPDATE with a guard, not read-then-write. The guard is what
       // keeps this correct on an engine without SQLite's single-writer lock —
       // DATABASE_URL is documented as repointable at hosted libsql, where a
       // lost update would oversell silently rather than failing loudly.
       const updated = await tx.update(products)
-        .set({ stockQty: sql`${products.stockQty} - ${item.quantity}` })
+        .set({ stockQty: sql`${products.stockQty} - ${quantity}` })
         .where(and(
           eq(products.id, product.id),
-          gte(products.stockQty, item.quantity),
+          gte(products.stockQty, quantity),
         ))
         .returning({ id: products.id });
 
@@ -156,16 +186,17 @@ export async function placeOrder(
       placedByAgent: input.placedByAgent ?? null,
     }).returning();
 
-    await tx.insert(orderItems).values(lines.map(({ item, product }) => ({
+    await tx.insert(orderItems).values(lines.map(({ quantity, product }) => ({
       orderId: order.id,
       productId: product.id,
       nameSnapshot: product.name,
       unitPriceCents: product.priceCents,
-      quantity: item.quantity,
-      lineTotalCents: product.priceCents * item.quantity,
+      quantity,
+      lineTotalCents: product.priceCents * quantity,
     })));
 
-    await tx.delete(cartItems).where(eq(cartItems.cartId, cart.id));
+    // Only a cart checkout empties the cart. Explicit lines were never in it.
+    if (cartId !== null) await tx.delete(cartItems).where(eq(cartItems.cartId, cartId));
 
     return order;
   }));

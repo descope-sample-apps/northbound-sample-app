@@ -62,7 +62,7 @@ If you would rather agents stayed on the API, `"web": { "disabled": true }` says
 
 ### The agent API
 
-An agent needs somewhere to spend the access it was given. Northbound publishes one at **`/api/agent/v1`**, described by an OpenAPI document at `/api/agent/v1/openapi.json`, which `/.well-known/poppy.json` advertises in its `apis` list. Without that entry an agent can sign the customer in and then has no URL it is allowed to call — so "where is my parka" fails as a protocol error instead of getting an answer.
+An agent needs somewhere to spend the access it was given. Northbound publishes a REST API at **`/api/agent/v1`**, described by an OpenAPI document at `/api/agent/v1/openapi.json`. `/.well-known/poppy.json` now advertises the [MCP server](#the-mcp-server-and-ucp) instead, which covers the same ground; the REST API keeps answering for clients already using it. Without that entry an agent can sign the customer in and then has no URL it is allowed to call — so "where is my parka" fails as a protocol error instead of getting an answer.
 
 | Operation | Needs |
 | --- | --- |
@@ -94,6 +94,26 @@ The storefront did not change to get this. The endpoints call the same [`lib/ser
 
 Northbound also shows the customer who has been shopping for them. Every agent that signs in is recorded in `known_agents`, and **/account/assistants** lists each one with what it is allowed to do, when it was approved, when it was last active, and how many orders it placed. Checkout saves the token's `act.sub` with the order, so order history marks those orders "By your AI assistant" and the two lists name the same agent the same way.
 
+### The MCP server and UCP
+
+Agents such as Muse reach Northbound through an MCP server at **`/api/ucp/mcp`**, the only entry in `poppy.json`'s `apis` (`type: "mcp"`). Checkout is the [Universal Commerce Protocol](https://ucp.dev)'s checkout capability, `dev.ucp.shopping.checkout`, over UCP's MCP binding, and `/.well-known/ucp` is the UCP business profile naming the server ([`lib/agentSession/mcp/server.ts`](lib/agentSession/mcp/server.ts), [`lib/agentSession/ucp/checkouts.ts`](lib/agentSession/ucp/checkouts.ts)).
+
+| Tool | Needs |
+| --- | --- |
+| `search_products`, `get_product` | nothing |
+| `list_orders`, `get_order` | `orders:read` |
+| `add_shipping_address` | `orders:write` |
+| `create_checkout`, `get_checkout`, `update_checkout`, `cancel_checkout` | `orders:read` |
+| `complete_checkout` | `orders:write` to buy at once; `orders:read` and the customer's approval on their phone |
+
+- **Transport.** Streamable HTTP, stateless: one JSON-RPC message per POST, answered with `application/json`, no session, no SSE, no batching. `initialize`, `tools/list` and the catalog tools need no token.
+- **Its own resource.** Poppy 1.0 §7 has an agent ask for a token whose `resource` is the MCP server's URL, valid there and nowhere else. The server verifies tokens with that URL as the only audience, and its 401s point to its own metadata at `/.well-known/oauth-protected-resource/api/ucp/mcp`. Set `MCP_RESOURCE` to override the URL.
+- **A checkout is its own basket.** It carries line items (`item.id` is the product slug), priced in cents like the cart, and completing it buys exactly those lines; the website cart is never read or changed. That is also how an `orders:read` agent can buy.
+- **Payment is the card on file.** Saved cards appear as `payment.instruments` under Northbound's handler, `camp.northbound.saved_card` (documented at `/ucp/payment-handlers/saved-card`), with display fields only. No saved card or address is `requires_escalation`, with `continue_url` pointing at the page where the customer adds one.
+- **Completing.** With `orders:write` the order is placed and the checkout is `completed` with `order`. With only `orders:read`, the store runs the phone approval described above: the checkout goes to `complete_in_progress`, carrying the code in an `info` message and in `camp.northbound.approval`, and `get_checkout` moves it to `completed` once the customer approves, or `canceled` if they decline or don't answer. `complete_checkout` needs `meta["idempotency-key"]`; a retry never buys twice. A total that moved since the agent last read the checkout is refused with a `price_changed` message and nothing charged.
+
+**In production, two things outside this repo:** the Agent Edge worker serves `poppy.json` from its `POPPY_APIS` setting, so set it to `[{"type":"mcp","url":"/api/ucp/mcp","description":"…"}]`; and the worker answers every `/.well-known/oauth-protected-resource/*` path with the site's document, so it has to forward `/.well-known/oauth-protected-resource/api/ucp/mcp` to the store. Descope also has to accept `resource=https://northbound.camp/api/ucp/mcp` and mint tokens with that audience.
+
 ### Browser sign-in
 
 The API covers an agent that can call an API. [Poppy section 6](https://personalagentprotocol.org/docs/1.0/spec.md) covers one that drives a browser, and `/.well-known/poppy.json` now advertises it as `web.browser_session_endpoint`. Listing that field is a promise: an agent that reads it **must** join before it browses, so the entry and the route land together.
@@ -124,6 +144,7 @@ Set these in `.env.local`, and run Agent Edge in front of the store (see its [RE
 | `STEP_UP_SECRET` | The same value as the front door's |
 | `CIBA_CLIENT_ID` / `CIBA_CLIENT_SECRET` | Optional. A Descope inbound app with CIBA enabled and push delivery, for approving API agents' purchases on the customer's phone. Unset, an agent without `orders:write` gets 403. The secret is never logged. |
 | `CIBA_DISCOVERY_URL` | Optional. That app's discovery document; defaults to `DESCOPE_DISCOVERY_URL`. |
+| `MCP_RESOURCE` | Optional. The resource the MCP server's tokens must be for. Defaults to its own URL, `https://<your site>/api/ucp/mcp`, as Poppy 1.0 §7 requires. |
 | `CIBA_SCOPE` / `CIBA_RESOURCE` | Optional. The scope the CIBA request asks for (default `openid`) and an RFC 8707 resource to send with it. |
 | `AGENT_CLIENTS` | Optional. Names the products behind agent client IDs, as JSON, so `/account/assistants` can show "Muse" instead of an opaque id. Anything unlisted appears as a third-party agent. |
 | `DEMO_AUTO_SIGNUP` | `true` creates an account, with a sample address and test card, the first time a new email approves an agent. For demos. |

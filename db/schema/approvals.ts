@@ -35,6 +35,12 @@ export const orderApprovals = sqliteTable('order_approvals', {
   code: text('code').notNull(),
   bindingMessage: text('binding_message').notNull(),
 
+  /**
+   * What the approval buys. `cart`: the customer's cart, which must still hold exactly
+   * `items` when it is placed (POST /orders). `lines`: `items` themselves, leaving the cart
+   * alone (a UCP checkout, lib/agentSession/ucp).
+   */
+  source: text('source', { enum: ['cart', 'lines'] }).notNull().default('cart'),
   /** JSON: [{ productId, quantity, name, unitPriceCents }], in cart order. */
   items: text('items').notNull(),
   totalCents: integer('total_cents').notNull(),
@@ -59,3 +65,45 @@ export const orderApprovals = sqliteTable('order_approvals', {
 }, (t) => [index('order_approvals_customer_idx').on(t.customerId)]);
 
 export type OrderApproval = typeof orderApprovals.$inferSelect;
+
+/**
+ * A UCP checkout (dev.ucp.shopping.checkout), created by an assistant over the MCP server.
+ *
+ * It carries its own line items and never touches the customer's website cart: completing
+ * it buys exactly these lines. Its UCP status is mostly derived when it is read (incomplete,
+ * requires_escalation or ready_for_complete, from what it holds and what the customer has
+ * saved), so only the states that are facts are stored: open, complete_in_progress (waiting
+ * on the customer's phone, `approvalId`), completed (`orderNumber`) and canceled.
+ */
+export const ucpCheckouts = sqliteTable('ucp_checkouts', {
+  id: text('id').primaryKey(),
+  customerId: integer('customer_id').notNull().references(() => customers.id),
+  /** The token's azp. Only that assistant sees the checkout, and the order records it. */
+  agentId: text('agent_id').notNull(),
+  state: text('state', { enum: ['open', 'complete_in_progress', 'completed', 'canceled'] }).notNull(),
+
+  /** JSON: [{ productId, quantity }]. */
+  lines: text('lines').notNull(),
+  /** Null means the customer's default, read when the checkout is. */
+  addressId: integer('address_id').references(() => addresses.id),
+  paymentMethodId: integer('payment_method_id').references(() => paymentMethods.id),
+  /**
+   * The total the assistant was last shown. Completing charges this or nothing: a price
+   * that moved in between comes back as a message, with the new total to confirm.
+   */
+  quotedTotalCents: integer('quoted_total_cents').notNull(),
+
+  approvalId: text('approval_id').references(() => orderApprovals.id),
+  orderNumber: integer('order_number'),
+  /** When canceled other than by the assistant: why, as a UCP message code and sentence. */
+  cancelCode: text('cancel_code'),
+  cancelReason: text('cancel_reason'),
+  /** The idempotency-key complete_checkout was first called with. */
+  completeKey: text('complete_key'),
+
+  createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
+  updatedAt: integer('updated_at', { mode: 'timestamp' }).notNull(),
+  expiresAt: integer('expires_at', { mode: 'timestamp' }).notNull(),
+}, (t) => [index('ucp_checkouts_customer_idx').on(t.customerId)]);
+
+export type UcpCheckout = typeof ucpCheckouts.$inferSelect;

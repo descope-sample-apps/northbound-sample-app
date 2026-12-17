@@ -250,7 +250,18 @@ export async function resolveAgentToken(token: string): Promise<AgentSession | n
  * no longer considers active, or no matching customer all refuse — each of them naming
  * itself on the log, and in the `reason` this returns.
  */
-export async function inspectAgentToken(token: string): Promise<AgentTokenResult> {
+export async function inspectAgentToken(
+  token: string,
+  options: {
+    /**
+     * Accept tokens for exactly this resource instead of the site's. The MCP server passes
+     * its own URL: Poppy 1.0 §7 has an agent ask for a token whose `resource` is the MCP
+     * server's URL, and that token must work there and nowhere else — so neither may the
+     * site's token work at the MCP server.
+     */
+    audience?: string;
+  } = {},
+): Promise<AgentTokenResult> {
   // Read here rather than at the rejection below, because a token that fails verification is
   // exactly the one worth describing and jwtVerify returns no payload for it. The token itself
   // is never logged: it is a live credential, replayable against this store until it expires.
@@ -262,7 +273,7 @@ export async function inspectAgentToken(token: string): Promise<AgentTokenResult
 
   try {
     const { issuer, jwks } = await descopeKeys(discoveryUrl);
-    const audience = acceptedAudiences();
+    const audience = options.audience ?? acceptedAudiences();
 
     let payload: JWTPayload;
     try {

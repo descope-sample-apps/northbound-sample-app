@@ -51,9 +51,9 @@ describe('GET /.well-known/poppy.json', () => {
       web: { browser_session_endpoint: `${ORIGIN}/poppy/browser-session` },
       apis: [
         {
-          type: 'openapi',
-          url: `${ORIGIN}/api/agent/v1/openapi.json`,
-          description: 'Browse the catalog, build the cart, and place and track orders',
+          type: 'mcp',
+          url: `${ORIGIN}/api/ucp/mcp`,
+          description: "Search the catalog, check out with UCP (paid with the customer's saved card), and track orders",
         },
       ],
     });
@@ -66,7 +66,9 @@ describe('GET /.well-known/poppy.json', () => {
   it('advertises an API an agent is allowed to call', async () => {
     const [api] = (await document()).apis;
 
-    expect(api.type).toBe('openapi');
+    // MCP only: the REST API still answers but is no longer advertised, so an agent has one
+    // way in (lib/agentSession/mcp/server.ts).
+    expect(api.type).toBe('mcp');
     // Absolute and on the host that served the document: agents reject a relative URL
     // rather than resolving it, and refuse one pointing at another site.
     expect(new URL(api.url).origin).toBe(ORIGIN);
@@ -94,7 +96,7 @@ describe('GET /.well-known/poppy.json', () => {
     const doc = await res.json();
 
     expect(doc.organization.domain).toBe('northbound.camp');
-    expect(doc.apis[0].url).toBe('https://northbound.camp/api/agent/v1/openapi.json');
+    expect(doc.apis[0].url).toBe('https://northbound.camp/api/ucp/mcp');
   });
 
   // The invariant behind all of the above, and the one an agent actually checks: whatever
@@ -129,7 +131,7 @@ describe('GET /.well-known/poppy.json', () => {
     // themselves, so only this site's own spellings are canonicalized — and the
     // document names the host it is actually on rather than claiming to be
     // northbound.camp's document served somewhere it is not.
-    expect(doc.apis[0].url).toBe('http://localhost:3000/api/agent/v1/openapi.json');
+    expect(doc.apis[0].url).toBe('http://localhost:3000/api/ucp/mcp');
     expect(doc.organization.domain).toBe('localhost:3000');
   });
 
